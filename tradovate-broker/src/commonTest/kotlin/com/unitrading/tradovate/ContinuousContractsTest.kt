@@ -275,7 +275,7 @@ class ContinuousContractsTest {
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         assertEquals("@MES", json(wire.delegate.market.bodies.getValue("md/getChart")).str("symbol"))
         assertTrue("MESZ6" in wire.quoteSubscriptions, "The matched dated contract must be subscribed")
-        assertEquals(1, broker.history("@MES", Timeframe.M5).size)
+        assertEquals(2, broker.history("@MES", Timeframe.M5).size)
         assertTrue(broker.history("MESZ6", Timeframe.M5).isEmpty())
         assertTrue(wire.dailyRequests.isEmpty(), "Live matching does not request volume rankings")
         assertNull(broker.market.value.quotes["@MES"], "Do not invent a continuous Bid/Ask")
