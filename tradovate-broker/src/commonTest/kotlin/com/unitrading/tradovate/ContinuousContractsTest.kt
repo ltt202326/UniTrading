@@ -223,6 +223,28 @@ class ContinuousContractsTest {
     }
     private fun request() = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100, sourceSymbol = "@MES")
 
+    @Test fun continuousRolloverInvalidatesPreviouslyMatchedIndexContract() = runTest {
+        val wire = Wire()
+        val broker = ready(wire)
+        fun at() = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.clock += 1000
+        var timestamp = at()
+        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$timestamp","open":5500.5,"high":5500.5,"low":5500.5,"close":5500.5}]}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$timestamp","entries":{"Trade":{"price":5500.5},"Bid":{"price":5500.5},"Offer":{"price":5500.75}}},{"contractId":201,"timestamp":"$timestamp","entries":{"Trade":{"price":5499.5}}}]}}]""")
+        runCurrent()
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        wire.clock += 1000
+        timestamp = at()
+        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$timestamp","open":5510,"high":5510,"low":5510,"close":5510}]}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$timestamp","entries":{"Trade":{"price":5500.5},"Bid":{"price":5500.5},"Offer":{"price":5500.75}}},{"contractId":201,"timestamp":"$timestamp","entries":{"Trade":{"price":5510}}}]}}]""")
+        runCurrent()
+        assertNotEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol, "A changed continuous contract must not keep the stale execution month")
+        val result = broker.openSession("100").placeOrder("stale-month", request())
+        assertFalse(result.accepted)
+        assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+    }
+
+
     @Test fun indexLivePriceMatchingUsesTheDatedContractAndRejectsOldMapping() = runTest {
         val wire = Wire()
         val broker = ready(wire)
