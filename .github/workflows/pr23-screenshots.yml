@@ -24,6 +24,7 @@ jobs:
         run: >-
           xvfb-run -a ./gradlew :composeApp:desktopTest
           --tests com.unitrading.ui.TabletReplayUiTest
+          --tests com.unitrading.ui.HistoricalReplayUiTest.pickingReplayStartRequiresConfirmationAndBlocksOrders
           --tests com.unitrading.ui.ChartContextMenuUiTest.drawingMenuAlignsIconsAndMarksSelectedVisibility
           --tests com.unitrading.ui.ChartContextMenuUiTest.positionDrawingAlwaysRequiresConfirmationAndOrderRiskBlocksCreation
           --tests com.unitrading.ui.NotificationUiTest.desktopToolbarAndFloatingReceiptNeverChangeChartDimensions

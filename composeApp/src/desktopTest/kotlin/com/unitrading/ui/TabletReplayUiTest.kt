@@ -46,10 +46,12 @@ class TabletReplayUiTest {
             onNodeWithTag("replay-daily-pnl").assertExists()
             onNodeWithTag("replay-account-strip-toggle").performClick()
             onNodeWithTag("replay-daily-pnl").assertDoesNotExist()
+            ImageIO.write(onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-account-collapsed.png"))
             onNodeWithTag("replay-account-strip-toggle").performClick()
             onNodeWithTag("replay-daily-pnl").assertExists()
             onNodeWithTag("replay-tablet-drawing-toggle").performClick()
             onNode(hasTestTag("drawing-toolbar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertDoesNotExist()
+            ImageIO.write(onNodeWithTag("historical-replay").captureToImage().toAwtImage(), "png", File(out, "${platform.name.lowercase()}-${width}x${height}-drawing-collapsed.png"))
             onNodeWithTag("replay-tablet-drawing-toggle").performClick()
             onNode(hasTestTag("drawing-toolbar") and hasAnyAncestor(hasTestTag("historical-replay"))).assertExists()
             val controls = onNodeWithTag("replay-controls").fetchSemanticsNode().boundsInRoot
