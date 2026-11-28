@@ -36,6 +36,10 @@ class ChartContextMenuUiTest {
         compose.onNodeWithTag("quick-login-${broker.descriptor.id}").performClick()
         compose.waitForIdle()
     }
+    private fun shot(name: String) {
+        val file = File("../artifacts/pr23-$name.png"); file.parentFile.mkdirs()
+        ImageIO.write(compose.onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", file)
+    }
     private fun chart() = compose.onNodeWithTag("trading-chart")
     private fun chartState() = chart().fetchSemanticsNode().config[SemanticsProperties.StateDescription]
         .split(';').associate { it.substringBefore(':') to it.substringAfter(':') }
@@ -64,12 +68,14 @@ class ChartContextMenuUiTest {
         rightClick(548_500)
         for (tag in listOf("order", "visibility", "objects", "copy", "sync-LOCAL", "sync-LAYOUT", "sync-GLOBAL", "lock", "hide", "remove", "settings"))
             compose.onNodeWithTag("drawing-menu-icon-$tag", useUnmergedTree = true).assertExists()
+        shot("drawing-menu")
         compose.onNodeWithTag("drawing-menu-clone").assertDoesNotExist()
         compose.onNodeWithTag("drawing-menu-visibility").performClick()
         for (mode in listOf("CURRENT_AND_ABOVE", "CURRENT_AND_BELOW", "CURRENT", "ALL"))
             compose.onNodeWithTag("drawing-menu-icon-visibility-$mode", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("drawing-menu-visibility-ALL").assertIsSelected()
         compose.onNodeWithTag("drawing-menu-visibility-check-ALL", useUnmergedTree = true).assertExists()
+        shot("drawing-visibility")
         compose.onNodeWithTag("drawing-menu-visibility-CURRENT").performClick()
         rightClick(548_500)
         compose.onNodeWithTag("drawing-menu-visibility").performClick()
@@ -87,6 +93,7 @@ class ChartContextMenuUiTest {
         rightClick(549_000)
         compose.onNodeWithTag("drawing-menu-create-order").performScrollTo().performClick()
         compose.onNodeWithTag("confirm-action").assertExists()
+        shot("position-order-confirm")
         assertTrue(broker.placed.isEmpty(), "A drawing must require confirmation even when skip-confirmation is enabled")
         compose.onNodeWithTag("cancel-order-review").performClick()
         runBlocking { assertNull(runtime.accountRisk.configureBrackets(broker, "100", com.unitrading.app.AccountBrackets(loss = 100_000_000))) }

@@ -217,6 +217,7 @@ class MarketWatchUiTest {
         compose.runOnIdle { catalog.value = catalog.value.copy(instruments = listOf(pending.copy(tradeSymbolStatus = "收盘价匹配，待实时核对"))) }
         compose.onNodeWithText("连续 · XAUUSD").assertIsDisplayed()
         compose.onNodeWithText("收盘匹配待确认", substring = true).assertDoesNotExist()
+        capture("pr23-market-closed")
         compose.onNodeWithContentDescription("Ask 买入 3880.08", useUnmergedTree = true).assertIsDisplayed()
         compose.runOnIdle { catalog.value = catalog.value.copy(instruments = listOf(pending.copy(tradeSymbol = "XAUUSD", tradeSymbolStatus = null))) }
         compose.onNodeWithText("连续 · XAUUSD").assertIsDisplayed()

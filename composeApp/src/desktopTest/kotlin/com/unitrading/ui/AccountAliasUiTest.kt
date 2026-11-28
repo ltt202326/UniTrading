@@ -80,6 +80,7 @@ class AccountAliasUiTest {
         onNodeWithTag("order-platform").assertTextContains(plugin.descriptor.name)
         runBlocking { runtime.accountAliases.setLogin(plugin.descriptor.id, "Funednext") }
         onNodeWithTag("order-platform").assertTextContains("Funednext")
+        capture("pr23-platform-alias")
         runBlocking { runtime.accountAliases.setLogin(plugin.descriptor.id, "") }
         onNodeWithTag("order-platform").assertTextContains(plugin.descriptor.name)
     }

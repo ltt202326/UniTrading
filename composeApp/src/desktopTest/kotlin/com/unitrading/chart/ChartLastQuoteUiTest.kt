@@ -3,6 +3,9 @@ package com.unitrading.chart
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toAwtImage
+import java.io.File
+import javax.imageio.ImageIO
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -36,6 +39,8 @@ class ChartLastQuoteUiTest {
         compose.onNodeWithTag("legend-buy").assertTextContains("83.36")
         compose.onNodeWithTag("trading-chart").assert(hasContentDescription("最后报价 Bid 83.32，Ask 83.36", substring = true))
         compose.onNodeWithTag("legend-last-quote").assertDoesNotExist()
+        val file = File("../artifacts/pr23-chart-last-quote.png"); file.parentFile.mkdirs()
+        ImageIO.write(compose.onNodeWithTag("trading-chart").captureToImage().toAwtImage(), "png", file)
         compose.onNodeWithTag("legend-buy").performClick()
         assertEquals(Side.BUY, picked)
         assertNull(instrument.executionSymbol)

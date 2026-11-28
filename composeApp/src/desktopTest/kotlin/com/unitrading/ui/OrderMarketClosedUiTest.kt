@@ -3,6 +3,9 @@ package com.unitrading.ui
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toAwtImage
+import java.io.File
+import javax.imageio.ImageIO
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -27,6 +30,8 @@ class OrderMarketClosedUiTest {
                 marketSession = state.value)
         } }
         compose.onNodeWithTag("order-error").assertTextEquals("已关盘")
+        val file = File("../artifacts/pr23-market-order-closed.png"); file.parentFile.mkdirs()
+        ImageIO.write(compose.onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", file)
         val error = compose.onNodeWithTag("order-error").fetchSemanticsNode().boundsInRoot
         val actions = compose.onNodeWithTag("order-actions").fetchSemanticsNode().boundsInRoot
         assertTrue(error.width > actions.width * .8f, "closed status spans the order panel for centered text")
