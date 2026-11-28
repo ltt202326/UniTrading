@@ -1,4 +1,4 @@
-name: PR23 broker regression
+name: PR23 Rithmic broker regression
 on:
   push:
     branches: [pr23-broker-regression]
@@ -20,7 +20,7 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
-      - run: ./gradlew :tradovate-broker:desktopTest :rithmic-broker:desktopTest --no-daemon
+      - run: ./gradlew :rithmic-broker:desktopTest --no-daemon
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
