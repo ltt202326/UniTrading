@@ -267,3 +267,4 @@ class MarketWatchConcurrencyTest {
         wire.mappingGates.getValue("RTY").complete(Unit)
     }
 
+}

@@ -20,6 +20,8 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Check stable GeckoView metadata
+        run: curl -fsSL https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml | tail -30
       - run: ./gradlew :tradovate-broker:desktopTest :rithmic-broker:desktopTest --no-daemon
       - name: Upload test reports
         if: always()
