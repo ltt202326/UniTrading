@@ -274,7 +274,7 @@ class ContinuousContractsTest {
         matchIndex(wire)
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         assertEquals("@MES", json(wire.delegate.market.bodies.getValue("md/getChart")).str("symbol"))
-        assertEquals("MESZ6", json(wire.delegate.market.bodies.getValue("md/subscribequote")).str("symbol"))
+        assertTrue("MESZ6" in wire.quoteSubscriptions, "The matched dated contract must be subscribed")
         assertEquals(1, broker.history("@MES", Timeframe.M5).size)
         assertTrue(broker.history("MESZ6", Timeframe.M5).isEmpty())
         assertTrue(wire.dailyRequests.isEmpty(), "Live matching does not request volume rankings")
@@ -400,6 +400,7 @@ class ContinuousContractsTest {
         ready(wire)
         matchIndex(wire)
         val requests = wire.delegate.market.sent.count { it == "md/getChart" }
+        wire.clock += 12 * 60_000
         val old = kotlin.time.Instant.fromEpochMilliseconds(wire.clock - 11 * 60_000).toString()
         wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$old","open":5500,"high":5501,"low":5499.75,"close":5500.25}]}]}}]""")
         runCurrent()
