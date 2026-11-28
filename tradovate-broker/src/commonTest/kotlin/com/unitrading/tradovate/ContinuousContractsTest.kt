@@ -224,6 +224,7 @@ class ContinuousContractsTest {
     private fun request() = OrderRequest("MESZ6", Side.BUY, OrderKind.MARKET, 100, sourceSymbol = "@MES")
 
     @Test fun continuousRolloverInvalidatesPreviouslyMatchedIndexContract() = runTest {
+        try {
         val wire = Wire()
         val broker = ready(wire)
         fun at() = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
@@ -242,6 +243,7 @@ class ContinuousContractsTest {
         val result = broker.openSession("100").placeOrder("stale-month", request())
         assertFalse(result.accepted)
         assertTrue(wire.delegate.requests.none { it.path.startsWith("order/") })
+        } catch (e: AssertionError) { println("DIAGNOSTIC_ASSERTION: " + e.message); throw e }
     }
 
 
