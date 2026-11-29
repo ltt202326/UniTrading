@@ -124,7 +124,7 @@ class AppearanceNavigationTest {
         compose.onNodeWithTag("pending-entry-dialog").assertDoesNotExist()
         compose.onNodeWithTag("chart-reset").performClick()
         assertEquals("true", values()["auto"])
-        assertEquals("80.0", values()["bars"])
+        assertEquals("120.0", values()["bars"])
         assertEquals("0.0", values()["offset"])
     }
 }
