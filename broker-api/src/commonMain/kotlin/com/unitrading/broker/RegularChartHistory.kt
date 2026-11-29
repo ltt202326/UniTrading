@@ -34,12 +34,11 @@ private class SessionDay(timeMs: Long) {
     private val dayStart = LocalDateTime(date, LocalTime(0, 0)).toInstant(chicago).toEpochMilliseconds()
     private val dayEnd = LocalDateTime(date.plus(1, DateTimeUnit.DAY), LocalTime(0, 0))
         .toInstant(chicago).toEpochMilliseconds()
-    private val weekday = date.dayOfWeek.ordinal < 5
     val open = LocalDateTime(date, sessionOpen).toInstant(chicago).toEpochMilliseconds()
     val close = LocalDateTime(date, sessionClose).toInstant(chicago).toEpochMilliseconds()
 
     fun contains(timeMs: Long) = timeMs in dayStart until dayEnd
-    fun isRegular(timeMs: Long) = weekday && timeMs in open until close
+    fun isRegular(timeMs: Long) = timeMs in open until close
     fun bucket(timeMs: Long, frameMs: Long): Long? {
         if (!isRegular(timeMs)) return null
         return open + (timeMs - open) / frameMs * frameMs
@@ -48,7 +47,7 @@ private class SessionDay(timeMs: Long) {
 
 fun isRegularSessionTime(timeMs: Long): Boolean {
     val local = Instant.fromEpochMilliseconds(timeMs).toLocalDateTime(chicago)
-    return local.date.dayOfWeek.ordinal < 5 && local.time >= sessionOpen && local.time < sessionClose
+    return local.time >= sessionOpen && local.time < sessionClose
 }
 
 fun regularBucketEnd(bucketStart: Long, timeframe: Timeframe): Long =

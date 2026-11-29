@@ -8,13 +8,13 @@ import kotlin.test.*
 import kotlin.time.Instant
 
 class ChartSessionTest {
-    @Test fun priceSessionFollowsChicagoTimeAndWeekends() {
+    @Test fun priceSessionFollowsChicagoTimeEachDay() {
         fun active(value: String) = isRegularChartTime(Instant.parse(value).toEpochMilliseconds())
         assertFalse(active("2026-01-15T14:29:59Z"))
         assertTrue(active("2026-01-15T14:30:00Z"))
         assertFalse(active("2026-01-15T21:15:00Z"))
         assertTrue(active("2026-07-15T13:30:00Z"))
-        assertFalse(active("2026-07-18T13:30:00Z"))
+        assertTrue(active("2026-07-18T13:30:00Z"))
     }
     @Test fun offsetsUseTheSuppliedNetworkTimestamp() {
         val winter = Instant.parse("2026-01-15T12:00:00Z").toEpochMilliseconds()
@@ -70,10 +70,10 @@ class ChartSessionTest {
         }
     }
 
-    @Test fun shortenedLastBucketClosesAtSessionEndAndWeekendPacketsAreIgnored() {
+    @Test fun shortenedLastBucketClosesAtSessionEndAndWeekendDataIsSupported() {
         val last = candle("2026-07-17T19:30:00Z")
         val weekend = candle("2026-07-18T13:30:00Z")
-        assertEquals(listOf(last), chartSessionCandles(listOf(last, weekend), "@MYM", Timeframe.H1, true).first)
+        assertEquals(listOf(last, weekend), chartSessionCandles(listOf(last, weekend), "@MYM", Timeframe.H1, true).first)
         assertEquals(Instant.parse("2026-07-17T20:15:00Z").toEpochMilliseconds(), regularBucketEnd(last.timeMs, Timeframe.H1))
     }
 
@@ -90,6 +90,14 @@ class ChartSessionTest {
         assertEquals(1, daily.size)
         assertEquals(bars[1].timeMs, daily.single().timeMs)
         assertNotNull(chartSessionCandles(bars, "@OTHER", Timeframe.ofMinutes(7 * 1440), true).second)
+    }
+    @Test fun secondBarsAreBuiltWithinTheRegularSession() {
+        val bars = listOf(candle("2026-07-15T13:29:59Z", high = 99), candle("2026-07-15T13:30:00Z", volume = 3),
+            candle("2026-07-15T13:30:01Z", high = 15, volume = 4), candle("2026-07-15T13:30:05Z"))
+        val result = chartSessionCandles(bars, "OTHER", Timeframe.ofSeconds(5), true).first
+        assertEquals(2, result.size)
+        assertEquals(bars[1].copy(high = 15, volume = 7), result[0])
+        assertEquals(bars[3], result[1])
     }
     @Test fun minuteAndSecondSourcesSupportAnySymbol() {
         assertEquals(Timeframe.M1, chartSessionSource("@MES", Timeframe.ofMinutes(120), true))
