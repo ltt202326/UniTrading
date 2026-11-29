@@ -50,7 +50,8 @@ internal class RegularHistory(
         val (symbol, frame) = key
         val source = if (frame.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1
         val day = 86_400_000L
-        val cached = guard.withLock { mutable.value[key].orEmpty() }
+        // Only a verified on-disk checkpoint may anchor a historical gap; live-only bars are not one.
+        val cached = cache.read(key, now())
         var end = now()
         var start = ((end / day - if (frame.isSeconds) 1 else 3) * day).coerceAtLeast(0)
         var fresh = emptyList<Candle>()

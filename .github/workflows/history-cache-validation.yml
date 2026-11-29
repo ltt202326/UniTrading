@@ -20,5 +20,5 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
-      - run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests 'com.unitrading.chart.ChartSessionTest' --tests 'com.unitrading.ui.DesktopOlderHistoryTest' --tests 'com.unitrading.ui.HistoricalReplayUiTest' --tests 'com.unitrading.ui.ReplayViewportUiTest' --tests 'com.unitrading.ui.SettingsPageTest' --no-daemon
+      - run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests 'com.unitrading.chart.ChartSessionTest' --tests 'com.unitrading.ui.DesktopOlderHistoryTest' --tests 'com.unitrading.ui.ChartHistoryLoadingTest' --tests 'com.unitrading.ui.HistoricalReplayUiTest' --tests 'com.unitrading.ui.ReplayViewportUiTest' --tests 'com.unitrading.ui.SettingsPageTest' --no-daemon
       - run: ./gradlew :broker-api:desktopTest :tradovate-broker:desktopTest :rithmic-broker:desktopTest --no-daemon
