@@ -1,0 +1,86 @@
+name: Android real activation smoke
+on:
+  push:
+    branches: ['test/android-184-startup-20261129']
+permissions:
+  contents: read
+jobs:
+  real-activation:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Download signed Android releases
+        run: |
+          curl -fLsS --retry 3 -o /tmp/old.apk 'https://github.com/Mind2Money/UniTrading/releases/download/v1.8.3/UniTrading-1.8.3-8f4532e-webview.apk'
+          curl -fLsS --retry 3 -o /tmp/current.apk 'https://github.com/Mind2Money/UniTrading/releases/download/v1.8.4/UniTrading-1.8.4-48bfb28-webview.apk'
+      - name: Validate activation on ARM
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          UNITRADING_LICENSE_KEY: propfirmvip
+        with:
+          api-level: 35
+          target: google_apis
+          arch: arm64-v8a
+          cores: 2
+          ram-size: 3072M
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none
+          script: |
+            set -euo pipefail
+            if [ -z "${UNITRADING_LICENSE_KEY:-}" ]; then
+              echo "::error::Test key was not configured"
+              exit 1
+            fi
+            mkdir -p artifacts/android-real-activation
+            adb shell wm size 1600x1000
+            adb shell wm density 160
+            dump_screen() {
+              rm -f /tmp/real-screen.xml
+              adb shell uiautomator dump /sdcard/real-screen.xml >/dev/null 2>&1 || true
+              adb pull /sdcard/real-screen.xml /tmp/real-screen.xml >/dev/null 2>&1 || true
+            }
+            check_screen() {
+              label="$1"
+              expected="$2"
+              ok=0
+              for i in $(seq 1 75); do
+                sleep 2
+                dump_screen
+                if [ -s /tmp/real-screen.xml ] && grep -q "$expected" /tmp/real-screen.xml && grep -q 'package="com.unitrading.demo"' /tmp/real-screen.xml && adb shell pidof com.unitrading.demo >/dev/null; then ok=1; break; fi
+              done
+              adb logcat -d -v brief -s AndroidRuntime:E > "artifacts/android-real-activation/${label}-crash.log" || true
+              [ "$ok" = 1 ] || { echo "::error::Expected screen was not reached: $label"; cat "artifacts/android-real-activation/${label}-crash.log"; exit 1; }
+              echo "$label reached expected screen with live process"
+            }
+            start_app() {
+              adb logcat -c
+              adb shell am force-stop com.unitrading.demo
+              adb shell am start -W -n com.unitrading.demo/com.unitrading.android.MainActivity
+            }
+            activate() {
+              label="$1"
+              check_screen "${label}-gate" '输入授权码'
+              adb shell input text "$UNITRADING_LICENSE_KEY"
+              dump_screen
+              coords="$(python3 -c 'import re,xml.etree.ElementTree as E; r=E.parse("/tmp/real-screen.xml"); n=next(x for x in r.iter("node") if "验证并进入" in x.get("text","")); a=list(map(int,re.findall(r"\\d+",n.get("bounds","")))); print((a[0]+a[2])//2,(a[1]+a[3])//2)')"
+              adb shell input tap $coords
+              check_screen "${label}-activated" '登录交易账户'
+            }
+            adb install /tmp/old.apk
+            start_app
+            activate previous
+            adb install -r /tmp/current.apk
+            start_app
+            check_screen upgraded-activated '登录交易账户'
+            adb shell pm clear com.unitrading.demo
+            start_app
+            activate fresh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: android-real-activation-logs
+          path: artifacts/android-real-activation/*.log
+          if-no-files-found: warn
