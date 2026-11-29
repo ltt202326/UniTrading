@@ -65,7 +65,7 @@ jobs:
               check_screen "${label}-gate" '输入授权码'
               adb shell input text "$UNITRADING_LICENSE_KEY"
               dump_screen
-              coords="$(python3 -c 'import re,xml.etree.ElementTree as E; r=E.parse("/tmp/real-screen.xml"); n=next(x for x in r.iter("node") if "验证并进入" in x.get("text","")); a=list(map(int,re.findall(r"\\d+",n.get("bounds","")))); print((a[0]+a[2])//2,(a[1]+a[3])//2)')"
+              coords="$(python3 -c 'import re,xml.etree.ElementTree as E; r=E.parse("/tmp/real-screen.xml"); n=next(x for x in r.iter("node") if "验证并进入" in x.get("text","")); a=list(map(int,re.findall(r"[0-9]+",n.get("bounds","")))); print((a[0]+a[2])//2,(a[1]+a[3])//2)')"
               adb shell input tap $coords
               check_screen "${label}-activated" '登录交易账户'
             }
