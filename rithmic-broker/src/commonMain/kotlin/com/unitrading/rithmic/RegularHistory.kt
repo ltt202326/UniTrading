@@ -74,7 +74,8 @@ internal class RegularHistory(
                     // Live data always wins when a historical page and a live candle overlap.
                     val merged = merge(fresh, mutable.value[key].orEmpty().filter { regularBucketEnd(it.timeMs, frame) > now() })
                     mutable.value = mutable.value + (key to merged)
-                    cache.write(key, merged)
+                    // The forming live bar is display-only; only confirmed closed buckets are checkpoints.
+                    cache.write(key, fresh)
                 }
                 if (fresh.size >= capacity) return true
             }
