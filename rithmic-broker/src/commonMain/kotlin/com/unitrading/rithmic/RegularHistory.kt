@@ -63,7 +63,7 @@ internal class RegularHistory(
             val closed = aggregated.filter { regularBucketEnd(it.timeMs, frame) <= end }
             fresh = merge(closed, fresh)
             var olderEdge = start
-            if (needOverlap && start <= cached.last().timeMs && closed.any { bar -> cached.binarySearchBy(bar.timeMs, Candle::timeMs) >= 0 }) {
+            if (needOverlap && start <= cached.last().timeMs && closed.any { bar -> cached.binarySearchBy(bar.timeMs, selector = Candle::timeMs) >= 0 }) {
                 fresh = merge(cached.filter { it.timeMs < start }, fresh)
                 olderEdge = minOf(start, (cached.first().timeMs / day + 1) * day)
                 needOverlap = false
