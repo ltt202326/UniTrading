@@ -1052,7 +1052,7 @@ class RithmicBroker(
             val next = lock.withLock {
                 val time = now()
                 if (!marketReady) null
-                else targets.firstOrNull { it !in watched && history[it]?.isEmpty() == true && (preloadRetryAt[it] ?: 0) <= time }
+                else targets.firstOrNull { it !in watched && history[it]?.let { bars -> bars.isEmpty() || chartCacheBars > RITHMIC_CHART_BARS && bars.size < chartCacheBars } == true && (preloadRetryAt[it] ?: 0) <= time }
             }
             if (next == null) {
                 withTimeoutOrNull(PRELOAD_IDLE_MS) { preloadWake.receive() }
@@ -1087,13 +1087,23 @@ class RithmicBroker(
         if (lock.withLock { execution !in specs }) hydrateSpecs(listOf(execution to ""), quiet = true)
         val spec = lock.withLock { specs[execution] } ?: throw RithmicRemoteException("spec", "合约规格尚未加载")
         // Only the alias holds a continuous series across rolls; the dated contract alone is not cached, here as on the chart.
-        val bars = if (route == null) loadBars(plant, spec.instrument.symbol, spec.exchange, spec, timeframe, emptyList())
-            else loadBars(plant, route.productCode, route.exchange, spec, timeframe, emptyList())
+        val cached = lock.withLock { history[series].orEmpty() }
+        val bars = if (route == null) loadBars(plant, spec.instrument.symbol, spec.exchange, spec, timeframe, cached)
+            else loadBars(plant, route.productCode, route.exchange, spec, timeframe, cached)
         if (bars.isEmpty()) return PRELOAD_EMPTY_RETRY_MS
-        // Opened meanwhile: the chart has its own load of this series, and shows that.
-        val stored = lock.withLock { (series !in watched && history[series].isNullOrEmpty()).also { if (it) history = history + (series to bars) } }
+        // Opened or changed meanwhile: the foreground chart owns its own load.
+        var count = 0
+        val stored = lock.withLock {
+            (series !in watched && history[series].orEmpty() == cached).also { accepted ->
+                if (accepted) {
+                    val merged = mergeBars(cached, bars)
+                    count = merged.size
+                    history = history + (series to merged)
+                }
+            }
+        }
         if (stored) saveCandleCache(series)
-        return 0
+        return if (stored && count < chartCacheBars) PRELOAD_EMPTY_RETRY_MS else 0
     }
 
     /** Subscribes the series' live bars once. The subscriptions of series that no chart shows any more end first. */

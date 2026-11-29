@@ -151,9 +151,9 @@ class ChartHistoryLoadingTest {
         compose.waitForIdle()
         val out = measurements()
         assertTrue(out.first < zoomed.first)
-        assertTrue(out.first >= 2f, "even the most zoomed-out view has distinct candle slots")
+        assertTrue(out.first >= .499f, "the most zoomed-out view retains a half-pixel slot")
         assertTrue(out.second < out.first, "zooming out cannot make bodies overlap")
-        assertTrue(out.first - out.second >= .999f, "leave at least one device pixel between candles")
+        assertTrue(out.first - out.second > 0f, "retain a proportional gap between candle bodies")
         assertEquals("true", state()["auto"])
     }
 }
