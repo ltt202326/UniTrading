@@ -76,7 +76,8 @@ class StartupAndAccountSmokeTest {
         val keySpec = PBEKeySpec(synthetic.toCharArray(), salt, 600_000, 256)
         val verifier = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(keySpec).encoded
         keySpec.clearPassword()
-        val key = LicenseKey("synthetic-test", salt.toHex(), 600_000, verifier.toHex())
+        fun hex(bytes: ByteArray) = bytes.joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+        val key = LicenseKey("synthetic-test", hex(salt), 600_000, hex(verifier))
         val memory = object : CredentialStore {
             var value: String? = null
             override suspend fun read() = value
