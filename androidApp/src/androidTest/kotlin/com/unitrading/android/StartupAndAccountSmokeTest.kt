@@ -69,6 +69,19 @@ class StartupAndAccountSmokeTest {
         runBlocking { store.write("""{"activation":{"keyId":"${ProductionLicenseKeys.first().id}","activatedAtMs":0}}""") }
         ActivityScenario.launch(MainActivity::class.java).use { await("登录交易账户") }
     }
+    @Test fun productionKeyReachesLoginOnTheReleaseBuild() {
+        check(inst.targetContext.packageName.endsWith(".credentialtest"))
+        val store = AndroidCredentialStore(inst.targetContext, AndroidCredentialStore.LICENSE_FILE, AndroidCredentialStore.LICENSE_KEY_ALIAS)
+        runBlocking { store.clear() }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            await("输入授权码")
+            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "propfirmvip") }
+            assertTrue(editable().performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+            ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            click("验证并进入")
+            await("登录交易账户")
+        }
+    }
     @Test fun syntheticKeyActivationAndAccountSwitching() {
         check(inst.targetContext.packageName.endsWith(".credentialtest"))
         val synthetic = "synthetic-public-test-key"
