@@ -17,17 +17,16 @@ interface RegularChartHistory {
     fun watchRegularHistory(visible: List<Pair<String, Timeframe>>, prefetch: List<Pair<String, Timeframe>>)
 }
 
-private val regularSymbols = Regex("^@?(MES|MNQ|MYM|MCL|MGC|ES|NQ|YM|CL|GC)([FGHJKMNQUVXZ][0-9]{1,4})?$")
 private val chicago = TimeZone.of("America/Chicago")
 private const val minuteMs = 60_000L
 private val sessionOpen = LocalTime(8, 30)
 private val sessionClose = LocalTime(15, 15)
 
-fun supportsRegularSymbol(symbol: String): Boolean = regularSymbols.matches(symbol.uppercase())
+/** User-selected shared RTH template applies to every non-empty broker symbol. */
+fun supportsRegularSymbol(symbol: String): Boolean = symbol.isNotBlank()
 
 fun supportsRegularHistory(symbol: String, timeframe: Timeframe): Boolean =
-    supportsRegularSymbol(symbol) && timeframe.seconds in Timeframe.MINUTE until Timeframe.DAY &&
-        timeframe.seconds % Timeframe.MINUTE == 0
+    supportsRegularSymbol(symbol) && timeframe.seconds in 1..Timeframe.DAY
 
 /** A single chart template shared by the history loader, replay and chart status. */
 private class SessionDay(timeMs: Long) {
@@ -42,7 +41,7 @@ private class SessionDay(timeMs: Long) {
     fun contains(timeMs: Long) = timeMs in dayStart until dayEnd
     fun isRegular(timeMs: Long) = weekday && timeMs in open until close
     fun bucket(timeMs: Long, frameMs: Long): Long? {
-        if (!isRegular(timeMs) || (timeMs - open) % minuteMs >= 1_000L) return null
+        if (!isRegular(timeMs)) return null
         return open + (timeMs - open) / frameMs * frameMs
     }
 }
@@ -73,7 +72,8 @@ fun aggregateRegularMinutes(symbol: String, timeframe: Timeframe, minutes: List<
         if (minutes[i - 1].timeMs > minutes[i].timeMs) { ordered = false; break }
     }
     val bars = if (ordered) minutes else minutes.sortedBy(Candle::timeMs)
-    val coveredFrom = coverageStartMs ?: bars.first().timeMs.let { it - it % minuteMs }
+    val sourceMs = if (timeframe.isSeconds) 1_000L else minuteMs
+    val coveredFrom = coverageStartMs ?: bars.first().timeMs.let { it - it % sourceMs }
     val result = mutableListOf<Candle>()
     var day = SessionDay(bars.first().timeMs)
     for ((index, bar) in bars.withIndex()) {

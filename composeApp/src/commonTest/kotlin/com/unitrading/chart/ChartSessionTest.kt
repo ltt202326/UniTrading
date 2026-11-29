@@ -82,18 +82,21 @@ class ChartSessionTest {
             candle("2026-03-09T13:30:00Z"), candle("2026-03-09T20:14:00Z"), candle("2026-03-09T20:15:00Z"))
         assertEquals(bars.dropLast(1), chartSessionCandles(bars.reversed(), "@MES", Timeframe.M1, true).first)
     }
-    @Test fun dailyAndWeeklyUseUnmodifiedElectronicSessionBars() {
-        val bars = listOf(candle("2026-01-15T00:00:00Z", open = 10, high = 30, low = 5, close = 25, volume = 100))
-        for (symbol in listOf("@MES", "@OTHER")) for (frame in listOf(Timeframe.D1, Timeframe.ofMinutes(7 * 1440))) {
-            assertEquals(frame, chartSessionSource(symbol, frame, true))
-            assertEquals(bars to null, chartSessionCandles(bars, symbol, frame, true))
-        }
+    @Test fun dailyRegularBarsAreBuiltFromTheSharedSessionForAnySymbol() {
+        val bars = listOf(candle("2026-01-15T14:29:00Z", high = 99), candle("2026-01-15T14:30:00Z"),
+            candle("2026-01-15T21:14:00Z"), candle("2026-01-15T21:15:00Z", high = 99))
+        assertEquals(Timeframe.M1, chartSessionSource("@OTHER", Timeframe.D1, true))
+        val daily = chartSessionCandles(bars, "@OTHER", Timeframe.D1, true).first
+        assertEquals(1, daily.size)
+        assertEquals(bars[1].timeMs, daily.single().timeMs)
+        assertNotNull(chartSessionCandles(bars, "@OTHER", Timeframe.ofMinutes(7 * 1440), true).second)
     }
-    @Test fun chooseOneMinuteSourceAndRejectUnknownSymbolsOrSeconds() {
+    @Test fun minuteAndSecondSourcesSupportAnySymbol() {
         assertEquals(Timeframe.M1, chartSessionSource("@MES", Timeframe.ofMinutes(120), true))
-        assertEquals(Timeframe.D1, chartSessionSource("@MES", Timeframe.D1, true))
-        assertNotNull(chartSessionCandles(emptyList(), "@MISSING", Timeframe.M1, true).second)
-        assertNotNull(chartSessionCandles(emptyList(), "@MES", Timeframe.ofSeconds(5), true).second)
+        assertEquals(Timeframe.M1, chartSessionSource("@MES", Timeframe.D1, true))
+        assertNull(chartSessionCandles(emptyList(), "@OTHER", Timeframe.M1, true).second)
+        assertEquals(Timeframe.ofSeconds(1), chartSessionSource("@OTHER", Timeframe.ofSeconds(5), true))
+        assertNull(chartSessionCandles(emptyList(), "@OTHER", Timeframe.ofSeconds(5), true).second)
         assertNull(chartSessionCandles(emptyList(), "@MES", Timeframe.D1, true).second)
     }
 }
