@@ -1,0 +1,61 @@
+name: Android v1.8.4 activation regression
+on:
+  push:
+    branches: ['verify/android-184-entry']
+permissions:
+  contents: read
+jobs:
+  release-paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Build release and prepare upgrade fixtures
+        run: |
+          set -euo pipefail
+          ./gradlew :androidApp:assembleStandardRelease
+          curl -fLsS --retry 3 -o /tmp/old.apk https://github.com/Mind2Money/UniTrading/releases/download/v1.8.3/UniTrading-1.8.3-8f4532e.apk
+          curl -fLsS --retry 3 -o /tmp/current.apk https://github.com/Mind2Money/UniTrading/releases/download/v1.8.4/UniTrading-1.8.4-48bfb28.apk
+          echo '1258b7ed515995b8762e3a4e8353d112eb0793665fce44367cfb24cbf6355c52  /tmp/old.apk' | sha256sum -c -
+          echo '208b835ca9066745e8794aebada4c93a5c231c0ab7da740a75c727d7e20384ab  /tmp/current.apk' | sha256sum -c -
+          cp androidApp/build/outputs/apk/standard/release/*-unsigned.apk /tmp/fixed.apk
+          keytool -genkeypair -keystore /tmp/emulator.p12 -storepass test1234 -alias emulator -keyalg RSA -validity 2 -dname CN=Emulator
+          signer="$(ls -vd "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner"
+          for name in old current fixed; do
+            "$signer" sign --ks /tmp/emulator.p12 --ks-pass pass:test1234 --out "/tmp/$name-test.apk" "/tmp/$name.apk"
+          done
+      - name: Build separate installable preview
+        run: |
+          ./gradlew :androidApp:assembleStandardRelease -PcredentialStoreTest=true
+          cp androidApp/build/outputs/apk/standard/release/androidApp-standard-release.apk /tmp/UniTrading-1.8.4-Android-Startup-Test.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify original crash, upgrade and fresh activation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          script: |
+            python3 .github/scripts/android-entry-smoke.py
+            ./gradlew :androidApp:connectedStandardReleaseAndroidTest -PcredentialStoreTest=true -PinstrumentationBuildType=release '-Pandroid.testInstrumentationRunnerArguments.class=com.unitrading.android.AppearanceUiTest#restoredActivationOpensBrokerLogin,com.unitrading.android.AppearanceUiTest#tabletUnifiedToolbarScreenshot'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: Android-Startup-Test
+          path: /tmp/UniTrading-1.8.4-Android-Startup-Test.apk
