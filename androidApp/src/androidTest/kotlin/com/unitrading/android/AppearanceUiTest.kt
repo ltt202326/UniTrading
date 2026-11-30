@@ -45,6 +45,32 @@ class AppearanceUiTest {
         }
     }
 
+    /** Release-candidate smoke test. The persisted activation is synthetic; no live broker credentials are used. */
+    @Test fun freshLaunchAndBrokerDialogsAfterSyntheticActivation() {
+        check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
+        val context = instrumentation.targetContext
+        runBlocking {
+            AndroidCredentialStore(context).clear()
+            AndroidCredentialStore(context, AndroidCredentialStore.LICENSE_FILE, AndroidCredentialStore.LICENSE_KEY_ALIAS).clear()
+        }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitText("输入授权码")
+            assertNull(node("登录交易账户"))
+        }
+        prepareSyntheticLicense()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitText("登录交易账户")
+            tap("登录 Tradovate")
+            awaitText("连接 Tradovate")
+            tap("取消")
+            awaitText("登录交易账户")
+            tap("登录 Rithmic")
+            awaitText("连接 Rithmic")
+            tap("取消")
+            awaitText("登录交易账户")
+        }
+    }
+
     @Test fun tabletUnifiedToolbarScreenshot() {
         check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
