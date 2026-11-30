@@ -1,0 +1,125 @@
+name: Verify Range K for PR28
+on:
+  push:
+    branches: [verify/pr28-range-k]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify and apply the PR28 Range K patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .pr28-range-k.patch "$RUNNER_TEMP/pr28-range-k.patch"
+          git checkout --detach f46725ada42fe8066097ce6984a28cab69cdb3eb
+          git apply --check --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
+          git apply --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
+          test "$(git write-tree)" = "277f84348b6c2b476eee5af8457a55c396e34756"
+          git checkout-index --all --force
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Test desktop and tablet tabs, split charts and regular sessions
+        run: >
+          xvfb-run -a ./gradlew :composeApp:desktopTest
+          --tests com.unitrading.ui.RangeWorkspaceUiTest
+          --tests com.unitrading.ui.DesktopWorkspaceTabsUiTest
+          --tests com.unitrading.ui.TabletWorkspaceTabsUiTest
+          --tests com.unitrading.ui.ChartStyleColorUiTest
+          --tests com.unitrading.ui.MarketWatchLifecycleTest
+          --tests com.unitrading.chart.HeikinAshiTest
+          --tests com.unitrading.chart.ChartGeometryTest
+          --tests com.unitrading.chart.drawing.DrawingGeometryTest
+          --tests 'com.unitrading.ui.ChartWindowsUiTest.aNewChartWindowOpensOnTheWorkingChartAndKeepsASymbolAndIntervalOfItsOwn'
+          --tests 'com.unitrading.ui.ChartWindowsUiTest.noMoreChartWindowsOpenThanTheBrokerCanKeepLive'
+          --no-daemon
+      - name: Test Tradovate and Rithmic chart subscriptions
+        if: success() || failure()
+        run: ./gradlew :broker-api:desktopTest --tests com.unitrading.broker.RangeSeriesTest :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest --tests com.unitrading.tradovate.RangeChartRequestTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --tests com.unitrading.rithmic.RangeBarRequestTest --continue --no-daemon
+      - name: Print failures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob('*/build/test-results/desktopTest/*.xml'):
+              root = ET.parse(path).getroot()
+              for case in root.findall('testcase'):
+                  for failure in case.findall('failure'):
+                      print(f"{case.get('classname')}.{case.get('name')}: {failure.get('message')}\n{failure.text}")
+          PY
+
+  windows:
+    name: Package PR28 Range K for Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify and apply the PR28 Range K patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .pr28-range-k.patch "$RUNNER_TEMP/pr28-range-k.patch"
+          git checkout --detach f46725ada42fe8066097ce6984a28cab69cdb3eb
+          git apply --check --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
+          git apply --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
+          test "$(git write-tree)" = "277f84348b6c2b476eee5af8457a55c396e34756"
+          git checkout-index --all --force
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - run: python scripts/check-release-versions.py
+      - name: Package portable app
+        run: ./gradlew.bat :composeApp:createDistributable --no-daemon
+      - name: Verify app and Tradovate login host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = 'composeApp/build/compose/binaries/main/app/UniTrading'
+          if ((Get-Item "$app/UniTrading.exe").VersionInfo.ProductVersion -ne '1.8.4') { throw 'Unexpected application version' }
+          if (-not (Test-Path "$app/app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin.exe")) { throw 'Tradovate login host missing' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path $app -DestinationPath 'dist/UniTrading-1.8.4-PR28-RangeK-Windows-x64.zip'
+      - name: Build optional MSI
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            $wix = Get-ChildItem 'C:/Program Files (x86)/WiX Toolset*/bin/candle.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($wix) { $env:PATH = "$($wix.DirectoryName);$env:PATH" }
+          }
+          ./gradlew.bat :composeApp:packageMsi --no-daemon
+          if ($LASTEXITCODE -ne 0) { throw 'MSI packaging failed' }
+          $msi = Get-ChildItem 'composeApp/build/compose/binaries/main/msi/*.msi' | Select-Object -First 1
+          if (-not $msi) { throw 'MSI missing' }
+          Copy-Item $msi.FullName 'dist/UniTrading-1.8.4-PR28-RangeK-Windows-x64.msi'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: UniTrading-PR28-RangeK-Windows
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error

@@ -1,0 +1,1712 @@
+diff --git a/broker-api/src/commonMain/kotlin/com/unitrading/broker/RangeSeries.kt b/broker-api/src/commonMain/kotlin/com/unitrading/broker/RangeSeries.kt
+index d8ed7c1..c880c6a 100644
+--- a/broker-api/src/commonMain/kotlin/com/unitrading/broker/RangeSeries.kt
++++ b/broker-api/src/commonMain/kotlin/com/unitrading/broker/RangeSeries.kt
+@@ -7 +7 @@ data class RangeSeries(val symbol: String, val ticks: Int) {
+-        require(ticks > 0)
++        require(ticks in 1..MAX_RANGE_TICKS)
+@@ -10,0 +11,30 @@ data class RangeSeries(val symbol: String, val ticks: Int) {
++const val MAX_RANGE_TICKS = 10_000
++
++/** Opt-in interface for native broker range data. The full set includes the background tabs. */
++interface RangeChartFeed {
++    val rangeCharts: kotlinx.coroutines.flow.StateFlow<Map<RangeSeries, RangeChartSnapshot>>
++    fun watchRangeCharts(series: Set<RangeSeries>)
++    fun retryRangeChart(series: RangeSeries)
++}
++
++data class RangeChartSnapshot(
++    val candles: List<RangeCandle> = emptyList(),
++    val requestedAtMs: Long? = null,
++    val subscribed: Boolean = false,
++    val historyBars: Int? = null,
++    val liveUpdates: Int = 0,
++    val lastLiveAtMs: Long? = null,
++    val rejectedPackets: Int = 0,
++    val issue: RangeChartIssue? = null,
++    /** Only a numeric server status goes into the shared diagnostic, never an entire server response. */
++    val serverCode: Int? = null,
++)
++
++enum class RangeChartIssue(val label: String) {
++    DISCONNECTED("Range 行情已断开，等待重新订阅"),
++    REQUEST_FAILED("券商未接受 Range 行情请求，请检查行情权限或重试"),
++    HISTORY_UNAVAILABLE("未能读取券商 Range 历史，可重试"),
++    FORMAT_UNSUPPORTED("券商返回的 Range 数据格式暂不支持"),
++    INVALID_UPDATE("收到无法匹配的 Range 更新，可重试"),
++}
++
+@@ -17 +47,2 @@ data class RangeCandle(val key: String, val timeMs: Long, val open: Long, val hi
+-    internal fun valid() = key.isNotBlank() && low <= minOf(open, close) && high >= maxOf(open, close) &&
++    fun asCandle() = Candle(timeMs, open, high, low, close, volume)
++    internal fun valid() = key.isNotBlank() && timeMs >= 0 && low <= minOf(open, close) && high >= maxOf(open, close) &&
+@@ -45,0 +77 @@ class RangeCandleBook(private val capacity: Int = 50_000) {
++        if (batch.isEmpty()) return true
+@@ -46,0 +79,7 @@ class RangeCandleBook(private val capacity: Int = 50_000) {
++        // Most live events only change the newest bar or append one more.
++        val last = candles.lastOrNull()
++        if (batch.size == 1 && last?.key == batch[0].key) {
++            if (candles.getOrNull(candles.lastIndex - 1)?.timeMs?.let { it > batch[0].timeMs } == true) return false
++            if (last != batch[0]) candles = candles.dropLast(1) + batch[0]
++            return true
++        }
+@@ -58,2 +97,9 @@ class RangeCandleBook(private val capacity: Int = 50_000) {
+-    private fun valid(bars: List<RangeCandle>) = bars.all { it.valid() } &&
+-        bars.map { it.key }.toSet().size == bars.size && bars.zipWithNext().all { (a, b) -> a.timeMs <= b.timeMs }
++    private fun valid(bars: List<RangeCandle>): Boolean {
++        val keys = HashSet<String>(bars.size)
++        var previous = Long.MIN_VALUE
++        for (bar in bars) {
++            if (!bar.valid() || bar.timeMs < previous || !keys.add(bar.key)) return false
++            previous = bar.timeMs
++        }
++        return true
++    }
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/app/ChartPreferences.kt b/composeApp/src/commonMain/kotlin/com/unitrading/app/ChartPreferences.kt
+index cf5a55c..d4357fb 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/app/ChartPreferences.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/app/ChartPreferences.kt
+@@ -106,0 +107,2 @@ data class ChartPreferences(
++    /** Price increment count for each chart currently displaying a Range series. */
++    val chartRangeTicks: Map<String, Int> = emptyMap(),
+@@ -121,0 +124,3 @@ data class ChartPreferences(
++        require(chartRangeTicks.size <= 64 && chartRangeTicks.all { (key, ticks) ->
++            key.isNotBlank() && key.length <= 64 && ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS
++        }) { "Range 设置无效" }
+@@ -251,2 +256,3 @@ class ChartPreferencesController(private val store: SnapshotStore) {
+-        (remaining == current.chartSessions && remainingStyles == current.chartStyles) ||
+-            persist(current.copy(chartSessions = remaining, chartStyles = remainingStyles))
++        val remainingRanges = current.chartRangeTicks - chartIds
++        (remaining == current.chartSessions && remainingStyles == current.chartStyles && remainingRanges == current.chartRangeTicks) ||
++            persist(current.copy(chartSessions = remaining, chartStyles = remainingStyles, chartRangeTicks = remainingRanges))
+@@ -260,0 +267,8 @@ class ChartPreferencesController(private val store: SnapshotStore) {
++    suspend fun setRangeTicksFor(chartId: String, ticks: Int?): Boolean = saveMutex.withLock {
++        require(chartId.isNotBlank() && chartId.length <= 64)
++        require(ticks == null || ticks in 1..com.unitrading.broker.MAX_RANGE_TICKS)
++        val current = preferences.value
++        val next = if (ticks == null) current.chartRangeTicks - chartId else current.chartRangeTicks + (chartId to ticks)
++        next == current.chartRangeTicks || persist(current.copy(chartRangeTicks = next))
++    }
++
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartGeometry.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartGeometry.kt
+index 09149c1..964a024 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartGeometry.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartGeometry.kt
+@@ -253,0 +254,7 @@ internal fun rangeSlotTime(candles: List<RangeCandle>, index: Int): Long? = cand
++/** The time interval of a real bar. Do not extend the last bar by an assumed duration. */
++internal fun rangeBarTimes(candles: List<Candle>, index: Int): LongRange {
++    val here = candles.getOrNull(index)?.timeMs ?: return LongRange.EMPTY
++    val next = candles.getOrNull(index + 1)?.timeMs
++    return if (next != null) here until next else here..here
++}
++
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartOverlay.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartOverlay.kt
+index 7a64130..a4e0dd1 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartOverlay.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartOverlay.kt
+@@ -54,0 +55 @@ data class IntervalOptions(
++    val range: RangeIntervalOptions? = null,
+@@ -220,0 +222 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
++    val range = intervals.range
+@@ -226 +228,6 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
+-                shown.forEach { frame -> PillSegment(frame.shortLabel, frame == timeframe, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) } }
++                shown.forEach { frame ->
++                    PillSegment(frame.shortLabel, frame == timeframe && range?.ticks == null, Modifier.testTag("interval-inline-${frame.id}")) { onTimeframe(frame) }
++                }
++                range?.ticks?.let { ticks ->
++                    PillSegment("${ticks}r", true, Modifier.testTag("range-interval-active")) { expanded = true }
++                }
+@@ -228 +235 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
+-                    .semantics { contentDescription = "选择时间周期" }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
++                    .semantics { contentDescription = "选择图表周期" }.testTag("interval-menu").padding(horizontal = 4.dp, vertical = 6.dp)) {
+@@ -233,0 +241 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
++            if (range != null) RangeIntervalSection(range) { expanded = false }
+@@ -248 +256 @@ internal fun IntervalControl(timeframe: Timeframe, onTimeframe: (Timeframe) -> U
+-                    val current = frame == timeframe
++                    val current = frame == timeframe && range?.ticks == null
+@@ -346,0 +355 @@ internal fun ChartLegend(
++    rangeTicks: Int? = null,
+@@ -358 +367 @@ internal fun ChartLegend(
+-            Text("${instrument.name} · ${timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = type.labelMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
++            Text("${instrument.name} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label} · ${instrument.category}", Modifier.weight(1f, fill = false), style = type.labelMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+@@ -374 +383,2 @@ internal fun ChartLegend(
+-                    Text("${chartBarDateTime(bar.timeMs, timeframe, zoneId)} ${if (timeframe.seconds >= Timeframe.DAY) "交易日" else zoneLabel}", style = type.labelSmall, color = colors.Muted)
++                    val barTime = if (rangeTicks != null) rangeDateTime(bar.timeMs, zoneId) else chartBarDateTime(bar.timeMs, timeframe, zoneId)
++                    Text("$barTime ${if (rangeTicks == null && timeframe.isDaily) "交易日" else zoneLabel}", style = type.labelSmall, color = colors.Muted)
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartViewMemory.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartViewMemory.kt
+index 5a54fbb..de22dca 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartViewMemory.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/ChartViewMemory.kt
+@@ -4,0 +5 @@ import com.unitrading.broker.Candle
++import com.unitrading.broker.RangeCandle
+@@ -31,0 +33 @@ data class SavedChartView(
++    val edgeRangeKey: String? = null,
+@@ -38 +40 @@ data class SavedChartView(
+-    fun viewport(candles: List<Candle>): ChartViewport {
++    fun viewport(candles: List<Candle>, rangeCandles: List<RangeCandle>? = null): ChartViewport {
+@@ -40 +42,2 @@ data class SavedChartView(
+-        val index = candles.indexOfLast { it.timeMs <= edge }.takeIf { it >= 0 } ?: 0
++        val index = edgeRangeKey?.let { key -> rangeCandles?.indexOfFirst { it.key == key && it.timeMs == edge } }
++            ?.takeIf { it >= 0 } ?: candles.indexOfLast { it.timeMs <= edge }.coerceAtLeast(0)
+@@ -52 +55 @@ data class SavedChartView(
+-        fun of(viewport: ChartViewport, candles: List<Candle>, manual: PriceScale?): SavedChartView {
++        fun of(viewport: ChartViewport, candles: List<Candle>, manual: PriceScale?, rangeCandles: List<RangeCandle>? = null): SavedChartView {
+@@ -58 +61 @@ data class SavedChartView(
+-                low = low, high = high)
++                low = low, high = high, edgeRangeKey = rangeCandles?.getOrNull(index)?.key)
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/PlotContextMenu.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/PlotContextMenu.kt
+index c6b2ce3..2777a69 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/PlotContextMenu.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/PlotContextMenu.kt
+@@ -44 +44 @@ internal data class PlotMenu(val at: Offset, val price: Long, val orders: List<P
+-    val timeMs: Long? = null, val longPress: Boolean = false)
++    val timeMs: Long? = null, val longPress: Boolean = false, val rangeBarKey: String? = null)
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/RangeChartControls.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/RangeChartControls.kt
+new file mode 100644
+index 0000000..dd66193
+--- /dev/null
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/RangeChartControls.kt
+@@ -0,0 +1,128 @@
++package com.unitrading.chart
++
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.foundation.text.selection.SelectionContainer
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalClipboardManager
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.text.AnnotatedString
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.unit.dp
++import com.unitrading.broker.BrokerEnvironment
++import com.unitrading.broker.MAX_RANGE_TICKS
++import com.unitrading.broker.RangeChartFeed
++import com.unitrading.broker.RangeChartSnapshot
++import com.unitrading.broker.RangeSeries
++import com.unitrading.broker.formatFixed
++
++data class RangeIntervalOptions(
++    val ticks: Int?,
++    val onSelect: (Int) -> Unit,
++    val onDiagnostics: () -> Unit,
++)
++
++private val rangePresets = listOf(1, 4, 8, 12, 21, 54)
++
++@Composable
++internal fun RangeIntervalSection(options: RangeIntervalOptions, closeMenu: () -> Unit) {
++    var input by remember(options.ticks) { mutableStateOf((options.ticks ?: 1).toString()) }
++    val value = input.toIntOrNull()?.takeIf { it in 1..MAX_RANGE_TICKS }
++    fun select(ticks: Int) { closeMenu(); options.onSelect(ticks) }
++    Text("Range · 最小价格跳动", Modifier.padding(start = 12.dp, top = 4.dp), style = MaterialTheme.typography.labelMedium)
++    Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
++        for (ticks in rangePresets) {
++            Text("${ticks}r", Modifier.testTag("range-option-$ticks").clickable(role = Role.Button) { select(ticks) }
++                .padding(horizontal = 7.dp, vertical = 8.dp),
++                color = if (options.ticks == ticks) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
++                style = MaterialTheme.typography.labelLarge)
++        }
++    }
++    Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
++        OutlinedTextField(input, { next -> if (next.length <= 5 && next.all { it in '0'..'9' }) input = next },
++            Modifier.width(116.dp).testTag("range-custom-ticks"), label = { Text("自定义") }, singleLine = true,
++            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
++        TextButton({ value?.let(::select) }, enabled = value != null, modifier = Modifier.testTag("range-apply-custom")) { Text("应用") }
++    }
++    DropdownMenuItem(text = { Text("Range 行情诊断") }, onClick = { closeMenu(); options.onDiagnostics() },
++        modifier = Modifier.testTag("range-diagnostics"))
++    HorizontalDivider()
++}
++
++/** The provider clock is displayed verbatim to the available precision, in the chart's time zone. */
++internal fun rangeDateTime(timeMs: Long, zoneId: String): String {
++    val local = chartDateTime(timeMs, seconds = true, zoneId = zoneId)
++    val millis = timeMs % 1_000
++    return if (millis == 0L) local else local + "." + millis.toString().padStart(3, '0')
++}
++
++internal data class RangeDiagnosticTarget(
++    val symbol: String,
++    val series: RangeSeries?,
++    val ticks: Int,
++    val decimals: Int,
++)
++
++/** Share only selected market fields. Account state, credentials and raw broker messages are never inputs. */
++internal fun rangeDiagnosticText(
++    environment: BrokerEnvironment,
++    targets: List<RangeDiagnosticTarget>,
++    streams: Map<RangeSeries, RangeChartSnapshot>,
++): String = buildString {
++    appendLine("UniTrading Range K · ${environment.label}")
++    if (targets.isEmpty()) appendLine("请先在图表周期菜单选择一个 Range 参数。")
++    for ((target, count) in targets.groupingBy { it }.eachCount()) {
++        val series = target.series
++        appendLine()
++        appendLine("${target.symbol} → ${series?.symbol ?: "待匹配"} · ${target.ticks}r · 标签数 $count")
++        val snapshot = series?.let(streams::get)
++        if (snapshot == null) {
++            appendLine("等待订阅")
++            continue
++        }
++        appendLine("订阅 ${if (snapshot.subscribed) "已确认" else "未确认"} · 历史 ${snapshot.historyBars ?: "读取中"} · 实时更新 ${snapshot.liveUpdates} · 未识别包 ${snapshot.rejectedPackets}")
++        appendLine("请求 UTC ${snapshot.requestedAtMs?.let { rangeDateTime(it, "UTC") } ?: "—"}")
++        appendLine("最近更新 UTC ${snapshot.lastLiveAtMs?.let { rangeDateTime(it, "UTC") } ?: "—"}")
++        snapshot.issue?.let { appendLine(it.label + (snapshot.serverCode?.let { code -> " ($code)" } ?: "")) }
++        for (bar in snapshot.candles.takeLast(3)) {
++            val prices = listOf(bar.open, bar.high, bar.low, bar.close).joinToString("/") { formatFixed(it, target.decimals) }
++            appendLine("${rangeDateTime(bar.timeMs, "UTC")}  OHLC $prices  V ${bar.volume ?: "—"}")
++        }
++    }
++}.trim()
++
++@Composable
++internal fun RangeDiagnosticDialog(
++    feed: RangeChartFeed,
++    environment: BrokerEnvironment,
++    targets: List<RangeDiagnosticTarget>,
++    onClose: () -> Unit,
++) {
++    val streams by feed.rangeCharts.collectAsState()
++    val report = remember(environment, targets, streams) { rangeDiagnosticText(environment, targets, streams) }
++    val clipboard = LocalClipboardManager.current
++    val retry = targets.mapNotNull { it.series }.toSet().filter { streams[it]?.issue != null }
++    AlertDialog(
++        onDismissRequest = onClose,
++        title = { Text("Range 行情诊断") },
++        text = {
++            SelectionContainer(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
++                Text(report, Modifier.testTag("range-diagnostic-report"), style = MaterialTheme.typography.bodySmall)
++            }
++        },
++        confirmButton = { TextButton({ clipboard.setText(AnnotatedString(report)) }) { Text("复制结果") } },
++        dismissButton = {
++            Row {
++                if (retry.isNotEmpty()) TextButton({ retry.forEach(feed::retryRangeChart) }) { Text("重试") }
++                TextButton(onClose) { Text("关闭") }
++            }
++        },
++    )
++}
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/TradingChart.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/TradingChart.kt
+index 10cdec1..b9cb695 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/TradingChart.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/TradingChart.kt
+@@ -16 +16 @@ import androidx.compose.foundation.lazy.LazyColumn
+-import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.lazy.itemsIndexed
+@@ -119 +119,7 @@ fun TradingChart(
+-    val viewKey = chartViewKey(instrument.symbol, timeframe)
++    val rangeBars = chrome.rangeBars
++    val rangeTicks = intervals.range?.ticks
++    val rangeSeries = chrome.rangeSeries
++    val viewKey = if (rangeBars != null) "${instrument.symbol}|${environment.name}|${rangeSeries?.symbol.orEmpty()}|${rangeTicks}r"
++        else chartViewKey(instrument.symbol, timeframe)
++    fun barDateTime(time: Long): String = if (rangeBars != null) rangeDateTime(time, chrome.chartTimeZone.zoneId)
++        else chartBarDateTime(time, timeframe, chrome.chartTimeZone.zoneId)
+@@ -124,3 +130,3 @@ fun TradingChart(
+-    val savedView = remember(accountKey, instrument.symbol, timeframe) { views?.view(viewKey) }
+-    var restoring by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && candles.isEmpty() }) }
+-    var viewport by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(savedView?.viewport(candles) ?: ChartViewport(count = shownCount[0])) }
++    val savedView = remember(accountKey, viewKey) { views?.view(viewKey) }
++    var restoring by remember(accountKey, viewKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null && candles.isEmpty() }) }
++    var viewport by remember(accountKey, viewKey) { mutableStateOf(savedView?.viewport(candles, rangeBars) ?: ChartViewport(count = shownCount[0])) }
+@@ -129 +135 @@ fun TradingChart(
+-    var manualScale by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null }?.priceScale()) }
++    var manualScale by remember(accountKey, viewKey) { mutableStateOf(savedView?.takeIf { it.edgeTimeMs != null }?.priceScale()) }
+@@ -131 +137 @@ fun TradingChart(
+-    var manualChecked by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(manualScale == null) }
++    var manualChecked by remember(accountKey, viewKey) { mutableStateOf(manualScale == null) }
+@@ -133 +139 @@ fun TradingChart(
+-    val autoCenter = remember(accountKey, instrument.symbol, timeframe, chrome.replayAxisSession) { doubleArrayOf(Double.NaN) }
++    val autoCenter = remember(accountKey, viewKey, chrome.replayAxisSession) { doubleArrayOf(Double.NaN) }
+@@ -136 +142,2 @@ fun TradingChart(
+-    var previousCandles by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf(candles) }
++    var previousCandles by remember(accountKey, viewKey) { mutableStateOf(candles) }
++    var previousRangeBars by remember(accountKey, viewKey) { mutableStateOf(rangeBars.orEmpty()) }
+@@ -155 +162,2 @@ fun TradingChart(
+-    var crosshair by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf<Int?>(null) }
++    var crosshair by remember(accountKey, viewKey) { mutableStateOf<Int?>(null) }
++    var lockedRangeBar by remember(accountKey, viewKey) { mutableStateOf<String?>(null) }
+@@ -157,2 +165,2 @@ fun TradingChart(
+-    var crosshairY by remember(accountKey, instrument.symbol, timeframe) { mutableStateOf<Float?>(null) }
+-    var drag by remember(accountKey, instrument.symbol, instrument.executionSymbol, timeframe) { mutableStateOf<LineDrag?>(null) }
++    var crosshairY by remember(accountKey, viewKey) { mutableStateOf<Float?>(null) }
++    var drag by remember(accountKey, viewKey, instrument.executionSymbol) { mutableStateOf<LineDrag?>(null) }
+@@ -213,3 +221,6 @@ fun TradingChart(
+-    val seriesChanged = previousCandles.size != candles.size || previousCandles.lastOrNull()?.timeMs != candles.lastOrNull()?.timeMs
+-    val reconciledViewport = if (restoring != null && candles.isNotEmpty()) restoring!!.viewport(candles)
+-        else if (seriesChanged) viewport.following(previousCandles, candles) else viewport
++    val seriesChanged = if (rangeBars == null) previousCandles.size != candles.size || previousCandles.lastOrNull()?.timeMs != candles.lastOrNull()?.timeMs
++        else previousRangeBars.size != rangeBars.size || previousRangeBars.lastOrNull()?.key != rangeBars.lastOrNull()?.key
++    fun follow(view: ChartViewport) = if (rangeBars == null) view.following(previousCandles, candles)
++        else view.followingRange(previousRangeBars, rangeBars)
++    val reconciledViewport = if (restoring != null && candles.isNotEmpty()) restoring!!.viewport(candles, rangeBars)
++        else if (seriesChanged) follow(viewport) else viewport
+@@ -227 +238 @@ fun TradingChart(
+-    val heikinCache = remember(accountKey, instrument.symbol, timeframe) { HeikinAshiCache() }
++    val heikinCache = remember(accountKey, viewKey) { HeikinAshiCache() }
+@@ -240,2 +251,3 @@ fun TradingChart(
+-    val builtin = remember(candles, indicators, timeframe) { computeIndicators(indicators, candles, timeframe) }
+-    val pineFrame = rememberChartPine(accountKey, instrument, timeframe, indicators, candles)
++    val indicatorTimeframe = if (rangeBars == null) timeframe else Timeframe.M1
++    val builtin = remember(candles, indicators, indicatorTimeframe) { computeIndicators(indicators, candles, indicatorTimeframe) }
++    val pineFrame = if (rangeBars == null) rememberChartPine(accountKey, instrument, timeframe, indicators, candles) else null
+@@ -284 +296 @@ fun TradingChart(
+-    val countdown = candles.lastOrNull()?.let { last -> nowMs?.let { barCountdown(last.timeMs, periodMs, it) } }
++    val countdown = if (rangeBars != null) null else candles.lastOrNull()?.let { last -> nowMs?.let { barCountdown(last.timeMs, periodMs, it) } }
+@@ -335 +347 @@ fun TradingChart(
+-        key(accountKey, instrument.symbol, timeframe, chrome.replayAxisSession, viewport.count, viewport.offset.coerceAtLeast(0.0), axis.mode) {
++        key(accountKey, viewKey, chrome.replayAxisSession, viewport.count, viewport.offset.coerceAtLeast(0.0), axis.mode) {
+@@ -367 +379 @@ fun TradingChart(
+-    val ratio = remember(axis.lockRatio, axis.mode, instrument.symbol, timeframe) { doubleArrayOf(Double.NaN) }
++    val ratio = remember(axis.lockRatio, axis.mode, viewKey) { doubleArrayOf(Double.NaN) }
+@@ -399 +411,4 @@ fun TradingChart(
+-    val drawingLayer = chrome.drawings?.let { rememberDrawingLayer(it, instrument.symbol, instrument, timeframe, candles, timeframe.millis, viewport, scale, Rect(left, top, right, plotBottom), bottom, colors, chrome.chartTimeZone.zoneId) }
++    val drawingLayer = chrome.drawings?.let {
++        rememberDrawingLayer(it, instrument.symbol, instrument, indicatorTimeframe, candles, periodMs, plotViewport, scale,
++            Rect(left, top, right, plotBottom), bottom, colors, chrome.chartTimeZone.zoneId, rangeBars, viewKey)
++    }
+@@ -402,0 +418 @@ fun TradingChart(
++    val currentRangeBars by rememberUpdatedState(rangeBars)
+@@ -480 +496 @@ fun TradingChart(
+-    LaunchedEffect(focusedTrade?.id, instrument.symbol, timeframe) {
++    LaunchedEffect(focusedTrade?.id, viewKey) {
+@@ -488 +504 @@ fun TradingChart(
+-    LaunchedEffect(focusedExecution?.id, instrument.symbol, timeframe, candles.firstOrNull()?.timeMs) {
++    LaunchedEffect(focusedExecution?.id, viewKey, candles.firstOrNull()?.timeMs) {
+@@ -497 +513 @@ fun TradingChart(
+-    LaunchedEffect(candles.size, candles.lastOrNull()?.timeMs) {
++    LaunchedEffect(viewKey, candles.size, candles.lastOrNull()?.timeMs, rangeBars?.lastOrNull()?.key) {
+@@ -499 +515 @@ fun TradingChart(
+-        viewport = if (waiting != null && candles.isNotEmpty()) waiting.viewport(candles).also { restoring = null } else viewport.following(previousCandles, candles)
++        viewport = if (waiting != null && candles.isNotEmpty()) waiting.viewport(candles, rangeBars).also { restoring = null } else follow(viewport)
+@@ -500,0 +517 @@ fun TradingChart(
++        previousRangeBars = rangeBars.orEmpty()
+@@ -501,0 +519 @@ fun TradingChart(
++    LaunchedEffect(chrome.lockedCrosshairTime) { if (chrome.lockedCrosshairTime == null) lockedRangeBar = null }
+@@ -504 +522 @@ fun TradingChart(
+-        if (views != null && candles.isNotEmpty() && restoring == null) views.keep(viewKey, SavedChartView.of(viewport, candles, manualScale))
++        if (views != null && candles.isNotEmpty() && restoring == null) views.keep(viewKey, SavedChartView.of(viewport, candles, manualScale, rangeBars))
+@@ -545,0 +564,4 @@ fun TradingChart(
++        if (rangeBars != null && indicators.any { it.visible && it.kind == IndicatorKind.PINE }) {
++            Text("此图表的 Pine 指标需要时间周期", Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
++                style = MaterialTheme.typography.labelSmall, color = colors.Muted)
++        }
+@@ -552 +574 @@ fun TradingChart(
+-                Text("${environment.label} · ${if (timeframe.seconds >= Timeframe.DAY) "交易日" else chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label} / OHLC（${instrument.symbol}）", style = MaterialTheme.typography.labelMedium, color = colors.Muted)
++                Text("${environment.label} · ${if (rangeBars == null && timeframe.isDaily) "交易日" else chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label} / OHLC（${instrument.symbol}）", style = MaterialTheme.typography.labelMedium, color = colors.Muted)
+@@ -555 +577 @@ fun TradingChart(
+-                items(candles.asReversed(), key = { it.timeMs }) { c ->
++                itemsIndexed(candles.asReversed(), key = { index, candle -> rangeBars?.get(candles.lastIndex - index)?.key ?: candle.timeMs }) { _, c ->
+@@ -557 +579 @@ fun TradingChart(
+-                        Text(chartBarDateTime(c.timeMs, timeframe, chrome.chartTimeZone.zoneId), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
++                        Text(barDateTime(c.timeMs), style = MaterialTheme.typography.labelSmall, color = colors.Muted)
+@@ -576 +598 @@ fun TradingChart(
+-                        .pointerInput(accountKey, instrument.symbol, timeframe, size, priceColumn, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
++                        .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
+@@ -618 +640 @@ fun TradingChart(
+-                        .pointerInput(accountKey, instrument.symbol, timeframe) {
++                        .pointerInput(accountKey, viewKey) {
+@@ -640 +662 @@ fun TradingChart(
+-                        .pointerInput(accountKey, instrument.symbol, timeframe, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
++                        .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
+@@ -652,0 +675 @@ fun TradingChart(
++                                    val ranges = currentRangeBars
+@@ -654 +677,2 @@ fun TradingChart(
+-                                        timeMs = slotTime(currentCandles, index, periodMs), longPress = touch)
++                                        timeMs = if (ranges == null) slotTime(currentCandles, index, periodMs) else rangeSlotTime(ranges, index),
++                                        longPress = touch, rangeBarKey = ranges?.getOrNull(index)?.key)
+@@ -701 +725 @@ fun TradingChart(
+-                        .pointerInput(accountKey, instrument.symbol, timeframe, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
++                        .pointerInput(accountKey, viewKey, size, priceColumn, axis.left, axis.mode, axis.lockRatio) {
+@@ -733 +757 @@ fun TradingChart(
+-                        .pointerInput(accountKey, instrument.symbol, timeframe, size, priceColumn, showHistory, panes.size, axis.left, axis.mode, axis.lockRatio) {
++                        .pointerInput(accountKey, viewKey, size, priceColumn, showHistory, panes.size, axis.left, axis.mode, axis.lockRatio) {
+@@ -753 +777,2 @@ fun TradingChart(
+-                                    val barTime = bars.getOrNull(index)?.let { it.timeMs until (it.timeMs + periodMs) } ?: LongRange.EMPTY
++                                    val barTime = if (currentRangeBars != null) rangeBarTimes(currentCandles, currentViewport.range(currentTotal).first + index)
++                                        else bars.getOrNull(index)?.let { it.timeMs until (it.timeMs + periodMs) } ?: LongRange.EMPTY
+@@ -763 +788 @@ fun TradingChart(
+-                        .pointerInput(accountKey, instrument.symbol, timeframe, size, priceColumn, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
++                        .pointerInput(accountKey, viewKey, size, priceColumn, selectedPosition?.id, selectedPosition?.version, orderVersions, draft, panes.size, axis.left, axis.mode, axis.lockRatio, axis.fitAllBars) {
+@@ -862,3 +887,5 @@ fun TradingChart(
+-                        if (visible.isEmpty() || time < visible.first().timeMs || time >= visible.last().timeMs + periodMs) return null
+-                        val index = visible.indexOfLast { it.timeMs <= time }
+-                        return barX((range.first + index).toDouble())
++                        if (visible.isEmpty() || time < visible.first().timeMs) return null
++                        val index = visible.indexOfLast { it.timeMs <= time } + range.first
++                        if (rangeBars != null && time !in rangeBarTimes(candles, index)) return null
++                        if (rangeBars == null && time >= visible.last().timeMs + periodMs) return null
++                        return barX(index.toDouble())
+@@ -880 +907,17 @@ fun TradingChart(
+-                    if (chrome.replayAxisSession != null) {
++                    if (rangeBars != null) {
++                        var rightOfLabel = left - 8.dp.toPx()
++                        val stamps = mutableSetOf<Long>()
++                        for (i in 0..4) {
++                            val index = range.first + (visible.size - 1) * i / 4
++                            val at = rangeSlotTime(rangeBars, index) ?: continue
++                            if (!stamps.add(at)) continue
++                            val x = barX(index.toDouble())
++                            val label = barDateTime(at).substringAfter(' ')
++                            val width = textMeasurer.measure(label, labelStyle).size.width.toFloat()
++                            val labelLeft = (x - width / 2).coerceIn(left, maxOf(left, right - width))
++                            if (x !in left..right || labelLeft < rightOfLabel + 8.dp.toPx() || labelLeft + width > right) continue
++                            drawLine(colors.Grid, Offset(x, top), Offset(x, bottom), 1f)
++                            text(label, labelLeft, bottom + 9f)
++                            rightOfLabel = labelLeft + width
++                        }
++                    } else if (chrome.replayAxisSession != null) {
+@@ -928 +971 @@ fun TradingChart(
+-                        val mark = textMeasurer.measure("${instrument.symbol} · ${timeframe.label}", TextStyle(color = colors.Muted.copy(alpha = .12f), fontSize = 40.sp))
++                        val mark = textMeasurer.measure("${instrument.symbol} · ${rangeTicks?.let { "${it}r" } ?: timeframe.label}", TextStyle(color = colors.Muted.copy(alpha = .12f), fontSize = 40.sp))
+@@ -1131,2 +1174,6 @@ fun TradingChart(
+-                    val lockedIndex = chrome.lockedCrosshairTime?.takeIf { candles.isNotEmpty() && it >= candles.first().timeMs && it < candles.last().timeMs + periodMs }
+-                        ?.let { time -> candles.indexOfLast { it.timeMs <= time } - range.first }
++                    val lockedIndex = chrome.lockedCrosshairTime?.takeIf { candles.isNotEmpty() && it >= candles.first().timeMs &&
++                        (if (rangeBars == null) it < candles.last().timeMs + periodMs else it <= candles.last().timeMs) }
++                        ?.let { time ->
++                            val exact = lockedRangeBar?.let { key -> rangeBars?.indexOfFirst { it.key == key && it.timeMs == time } }?.takeIf { it >= 0 }
++                            (exact ?: candles.indexOfLast { it.timeMs <= time }) - range.first
++                        }
+@@ -1135 +1181,0 @@ fun TradingChart(
+-                        val slotTimeMs = slotTime(candles, range.first + index, periodMs) ?: return@let
+@@ -1140,5 +1186,9 @@ fun TradingChart(
+-                        val timeLabel = crosshairTimeLabel(slotTimeMs, timeframe, chrome.chartTimeZone.zoneId)
+-                        val timeWidth = textMeasurer.measure(timeLabel, labelStyle).size.width + labelPadding * 2
+-                        val timeLeft = (x - timeWidth / 2).coerceIn(left, maxOf(left, right - timeWidth))
+-                        drawRect(colors.Ink, Offset(timeLeft, bottom + 1f), Size(timeWidth, lineHeight))
+-                        text(timeLabel, timeLeft + labelPadding, bottom + 1f + labelPadding, colors.Surface)
++                        val slotIndex = range.first + index
++                        val slotStamp = if (rangeBars == null) slotTime(candles, slotIndex, periodMs) else rangeSlotTime(rangeBars, slotIndex)
++                        if (slotStamp != null) {
++                            val timeLabel = barDateTime(slotStamp)
++                            val timeWidth = textMeasurer.measure(timeLabel, labelStyle).size.width + labelPadding * 2
++                            val timeLeft = (x - timeWidth / 2).coerceIn(left, maxOf(left, right - timeWidth))
++                            drawRect(colors.Ink, Offset(timeLeft, bottom + 1f), Size(timeWidth, lineHeight))
++                            text(timeLabel, timeLeft + labelPadding, bottom + 1f + labelPadding, colors.Surface)
++                        }
+@@ -1257 +1307,5 @@ fun TradingChart(
+-                                { change(if (chrome.lockedCrosshairTime == null) menu.timeMs else null) }
++                                {
++                                    val locking = chrome.lockedCrosshairTime == null
++                                    lockedRangeBar = menu.rangeBarKey.takeIf { locking }
++                                    change(menu.timeMs.takeIf { locking })
++                                }
+@@ -1284 +1338,2 @@ fun TradingChart(
+-                        }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId, zoneLabel = chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label)
++                        }, keysLive = chartFocused, zoneId = chrome.chartTimeZone.zoneId, zoneLabel = chrome.chartTimeZoneLabel ?: chrome.chartTimeZone.label,
++                        rangeTicks = rangeTicks)
+@@ -1409,0 +1465,2 @@ class ChartChrome(
++    val rangeBars: List<RangeCandle>? = null,
++    val rangeSeries: RangeSeries? = null,
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/ChartDrawings.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/ChartDrawings.kt
+index eb36e22..41054f1 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/ChartDrawings.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/ChartDrawings.kt
+@@ -617 +617 @@ class ChartDrawings internal constructor(
+-            val x = ctx.coords.x(first.timeMs)
++            val x = ctx.coords.x(first)
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingCoordinates.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingCoordinates.kt
+index 410016d..d5cd560 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingCoordinates.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingCoordinates.kt
+@@ -5,0 +6 @@ import com.unitrading.broker.Candle
++import com.unitrading.broker.RangeCandle
+@@ -22,0 +24,2 @@ internal class DrawingCoordinates(
++    private val rangeBars: List<RangeCandle>? = null,
++    private val rangeSeriesKey: String = "",
+@@ -24,0 +28 @@ internal class DrawingCoordinates(
++    val isRange: Boolean get() = rangeBars != null
+@@ -26,0 +31 @@ internal class DrawingCoordinates(
++    private val rangeIndices by lazy { rangeBars.orEmpty().mapIndexed { i, bar -> bar.key to i }.toMap() }
+@@ -32,0 +38,8 @@ internal class DrawingCoordinates(
++        if (rangeBars != null) {
++            // An absolute time can still locate a drawing from a different series. Range anchors
++            // use their bar key because different bars can have exactly the same absolute time.
++            val bar = candles.indexOfLast { it.timeMs <= timeMs }.coerceAtLeast(0)
++            val following = candles.getOrNull(bar + 1)?.timeMs ?: return bar.toDouble()
++            val gap = following - candles[bar].timeMs
++            return if (gap <= 0) bar.toDouble() else bar + ((timeMs - candles[bar].timeMs).toDouble() / gap).coerceIn(0.0, 1.0)
++        }
+@@ -42,0 +56 @@ internal class DrawingCoordinates(
++        if (rangeBars != null) return candles[index.roundToInt().coerceIn(0, candles.lastIndex)].timeMs
+@@ -52,0 +67,7 @@ internal class DrawingCoordinates(
++    fun index(point: DrawingPoint): Double {
++        val anchor = point.rangeAnchor
++        if (rangeBars == null || anchor == null || anchor.seriesKey != rangeSeriesKey || !anchor.offset.isFinite()) return index(point.timeMs)
++        val found = rangeIndices[anchor.barKey]?.takeIf { rangeBars[it].timeMs == point.timeMs }
++        return (found?.toDouble() ?: index(point.timeMs)) + anchor.offset
++    }
++    fun x(point: DrawingPoint): Float = xOfIndex(index(point))
+@@ -55 +76,9 @@ internal class DrawingCoordinates(
+-    fun offset(point: DrawingPoint): Offset = Offset(x(point.timeMs), y(point.price))
++    fun offset(point: DrawingPoint): Offset = Offset(x(point), y(point.price))
++
++    fun pointAtIndex(index: Double, price: Double): DrawingPoint {
++        val bars = rangeBars
++        if (bars.isNullOrEmpty()) return DrawingPoint(timeAt(index), price)
++        val i = index.roundToInt().coerceIn(0, bars.lastIndex)
++        val bar = bars[i]
++        return DrawingPoint(bar.timeMs, price, RangeDrawingAnchor(rangeSeriesKey, bar.key, index - i))
++    }
+@@ -60 +89 @@ internal class DrawingCoordinates(
+-        return DrawingPoint(timeAt(if (snapToBar) raw.roundToInt().toDouble() else raw), priceAt(position.y))
++        return pointAtIndex(if (snapToBar) raw.roundToInt().toDouble() else raw, priceAt(position.y))
+@@ -73 +102 @@ internal fun DrawingCoordinates.magnetize(point: DrawingPoint, mode: MagnetMode,
+-    val bar = candles.getOrNull(index(point.timeMs).roundToInt()) ?: return point
++    val bar = candles.getOrNull(index(point).roundToInt()) ?: return point
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingEdit.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingEdit.kt
+index 59186d5..34d7148 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingEdit.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingEdit.kt
+@@ -9 +9 @@ private fun DrawingPoint.withPrice(price: Double) = copy(price = price)
+-private fun DrawingPoint.withTime(timeMs: Long) = copy(timeMs = timeMs)
++private fun DrawingPoint.withTime(point: DrawingPoint) = copy(timeMs = point.timeMs, rangeAnchor = point.rangeAnchor)
+@@ -20 +20 @@ private fun Drawing.squared(ctx: DrawingContext): Drawing {
+-    val bars = c.index(points[1].timeMs) - c.index(points[0].timeMs)
++    val bars = c.index(points[1]) - c.index(points[0])
+@@ -37,2 +37,2 @@ internal fun completeAnchors(d: Drawing, ctx: DrawingContext): Drawing {
+-            val right = c.timeAt(c.index(entry.timeMs) + 24)
+-            d.copy(points = listOf(entry, DrawingPoint(right, entry.price), DrawingPoint(entry.timeMs, entry.price + sign * distance), DrawingPoint(entry.timeMs, entry.price - sign * distance)))
++            val right = c.pointAtIndex(c.index(entry) + 24, entry.price)
++            d.copy(points = listOf(entry, right, entry.withPrice(entry.price + sign * distance), entry.withPrice(entry.price - sign * distance)))
+@@ -58 +58 @@ internal fun completeAnchors(d: Drawing, ctx: DrawingContext): Drawing {
+-            val end = maxOf(c.index(d.points[0].timeMs), c.index(d.points[1].timeMs)).roundToInt()
++            val end = maxOf(c.index(d.points[0]), c.index(d.points[1])).roundToInt()
+@@ -60 +60 @@ internal fun completeAnchors(d: Drawing, ctx: DrawingContext): Drawing {
+-            d.copy(points = d.points + DrawingPoint(c.timeAt(end + 1.0), bar.close.toDouble()))
++            d.copy(points = d.points + c.pointAtIndex(end + 1.0, bar.close.toDouble()))
+@@ -64 +64 @@ internal fun completeAnchors(d: Drawing, ctx: DrawingContext): Drawing {
+-            val bars = abs(c.index(d.points[1].timeMs) - c.index(d.points[0].timeMs)).coerceAtLeast(1.0)
++            val bars = abs(c.index(d.points[1]) - c.index(d.points[0])).coerceAtLeast(1.0)
+@@ -93,2 +93,2 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
+-            2 -> d.copy(points = listOf(p[0].withPrice(target.price), p[1].withTime(target.timeMs)))
+-            3 -> d.copy(points = listOf(p[0].withTime(target.timeMs), p[1].withPrice(target.price)))
++            2 -> d.copy(points = listOf(p[0].withPrice(target.price), p[1].withTime(target)))
++            3 -> d.copy(points = listOf(p[0].withTime(target), p[1].withPrice(target.price)))
+@@ -97,2 +97,2 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
+-            6 -> d.setPoint(0, p[0].withTime(target.timeMs))
+-            else -> d.setPoint(1, p[1].withTime(target.timeMs))
++            6 -> d.setPoint(0, p[0].withTime(target))
++            else -> d.setPoint(1, p[1].withTime(target))
+@@ -106 +106 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
+-                    d.copy(points = listOf(target, p[1], p[2].copy(timeMs = target.timeMs, price = p[2].price + shift), p[3].copy(timeMs = target.timeMs, price = p[3].price + shift)))
++                    d.copy(points = listOf(target, p[1], p[2].withTime(target).withPrice(p[2].price + shift), p[3].withTime(target).withPrice(p[3].price + shift)))
+@@ -108 +108 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
+-                1 -> d.setPoint(1, p[1].withTime(target.timeMs))
++                1 -> d.setPoint(1, p[1].withTime(target))
+@@ -117 +117 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
+-        DrawingTool.IMAGE -> if (id == 0) d.setPoint(0, target) else d.copy(params = d.params + ("width" to ((c.x(target.timeMs) - c.x(p[0].timeMs)) / ctx.density).toDouble().coerceAtLeast(24.0)))
++        DrawingTool.IMAGE -> if (id == 0) d.setPoint(0, target) else d.copy(params = d.params + ("width" to ((c.x(target) - c.x(p[0])) / ctx.density).toDouble().coerceAtLeast(24.0)))
+@@ -131 +131 @@ internal fun moveHandle(d: Drawing, id: Int, target: DrawingPoint, ctx: DrawingC
+-        DrawingTool.TABLE -> d.copy(params = d.params + ("screenX" to ((c.x(target.timeMs) - c.plot.left) / c.plot.width).toDouble().coerceIn(0.0, .95)) +
++        DrawingTool.TABLE -> d.copy(params = d.params + ("screenX" to ((c.x(target) - c.plot.left) / c.plot.width).toDouble().coerceIn(0.0, .95)) +
+@@ -145 +145 @@ internal fun translate(d: Drawing, bars: Double, price: Double, pixels: Offset,
+-    return d.copy(points = d.points.map { DrawingPoint(c.timeAt(c.index(it.timeMs) + bars), it.price + price) })
++    return d.copy(points = d.points.map { c.pointAtIndex(c.index(it) + bars, it.price + price) })
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingLayer.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingLayer.kt
+index b9ffffc..4c51f77 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingLayer.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingLayer.kt
+@@ -122,0 +123,2 @@ internal fun rememberDrawingLayer(
++    rangeBars: List<com.unitrading.broker.RangeCandle>? = null,
++    rangeSeriesKey: String = "",
+@@ -130 +132 @@ internal fun rememberDrawingLayer(
+-        DrawingCoordinates(candles, periodMs, viewport, plot, chartBottom, scale), instrument, timeframe, density, palette.Surface, palette.Ink, palette.Up, palette.Down,
++        DrawingCoordinates(candles, periodMs, viewport, plot, chartBottom, scale, rangeBars, rangeSeriesKey), instrument, timeframe, density, palette.Surface, palette.Ink, palette.Up, palette.Down,
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingModels.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingModels.kt
+index 1a61840..2493490 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingModels.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingModels.kt
+@@ -188 +188,4 @@ enum class DrawingTimeVisibility { ALL, CURRENT, CURRENT_AND_ABOVE, CURRENT_AND_
+-data class DrawingPoint(val timeMs: Long, val price: Double)
++data class DrawingPoint(val timeMs: Long, val price: Double, val rangeAnchor: RangeDrawingAnchor? = null)
++
++@Serializable
++data class RangeDrawingAnchor(val seriesKey: String, val barKey: String, val offset: Double = 0.0)
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingRenderer.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingRenderer.kt
+index bc8621a..284cd97 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingRenderer.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingRenderer.kt
+@@ -165,2 +165,2 @@ internal fun DrawScope.drawDrawingMarks(frame: DrawingFrame, ctx: DrawingContext
+-            val left = times.minOf { c.x(it.timeMs) }.coerceIn(c.plot.left, c.plot.right)
+-            val right = times.maxOf { c.x(it.timeMs) }.coerceIn(c.plot.left, c.plot.right)
++            val left = times.minOf { c.x(it.point) }.coerceIn(c.plot.left, c.plot.right)
++            val right = times.maxOf { c.x(it.point) }.coerceIn(c.plot.left, c.plot.right)
+@@ -177 +177 @@ internal fun DrawScope.drawDrawingMarks(frame: DrawingFrame, ctx: DrawingContext
+-            val x = c.x(mark.timeMs)
++            val x = c.x(mark.point)
+@@ -179 +179,2 @@ internal fun DrawScope.drawDrawingMarks(frame: DrawingFrame, ctx: DrawingContext
+-            val text = measurer.measure(formatDate(mark.timeMs, ctx.zoneId), labelStyle.copy(color = com.unitrading.ui.contentOn(mark.color)))
++            val stamp = if (c.isRange) com.unitrading.chart.rangeDateTime(mark.point.timeMs, ctx.zoneId) else formatDate(mark.point.timeMs, ctx.zoneId)
++            val text = measurer.measure(stamp, labelStyle.copy(color = com.unitrading.ui.contentOn(mark.color)))
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingScene.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingScene.kt
+index c7ecf54..aea29fe 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingScene.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/DrawingScene.kt
+@@ -63 +63 @@ internal data class PriceMark(val price: Double, override val color: Color, over
+-internal data class TimeMark(val timeMs: Long, override val color: Color, override val always: Boolean) : AxisMark
++internal data class TimeMark(val point: DrawingPoint, override val color: Color, override val always: Boolean) : AxisMark
+@@ -238 +238 @@ internal class SceneBuilder(val ctx: DrawingContext, val d: Drawing, val expande
+-    fun markTime(timeMs: Long, color: Color = base, always: Boolean = false) { markList += TimeMark(timeMs, color, always) }
++    fun markTime(point: DrawingPoint, color: Color = base, always: Boolean = false) { markList += TimeMark(point, color, always) }
+@@ -241 +241 @@ internal class SceneBuilder(val ctx: DrawingContext, val d: Drawing, val expande
+-    fun anchorMarks() { d.points.forEach { markPrice(it.price); markTime(it.timeMs) } }
++    fun anchorMarks() { d.points.forEach { markPrice(it.price); markTime(it) } }
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/FibGeometry.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/FibGeometry.kt
+index f2507ff..9652f8c 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/FibGeometry.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/FibGeometry.kt
+@@ -100,2 +100,2 @@ internal fun SceneBuilder.fibTimeZone() {
+-    val i1 = c.index(d.points[0].timeMs)
+-    val unit = c.index(d.points[1].timeMs) - i1
++    val i1 = c.index(d.points[0])
++    val unit = c.index(d.points[1]) - i1
+@@ -111,2 +111,2 @@ internal fun SceneBuilder.fibTrendTime() {
+-    val unit = c.index(d.points[1].timeMs) - c.index(d.points[0].timeMs)
+-    val origin = c.index(d.points[2].timeMs)
++    val unit = c.index(d.points[1]) - c.index(d.points[0])
++    val origin = c.index(d.points[2])
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/MeasureGeometry.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/MeasureGeometry.kt
+index 68f3408..588495b 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/MeasureGeometry.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/MeasureGeometry.kt
+@@ -50,2 +50,2 @@ internal fun SceneBuilder.position() {
+-    val firstBar = c.index(d.points[0].timeMs).roundToInt()
+-    val lastBar = c.index(d.points[1].timeMs).roundToInt()
++    val firstBar = c.index(d.points[0]).roundToInt()
++    val lastBar = c.index(d.points[1]).roundToInt()
+@@ -84 +84 @@ internal fun SceneBuilder.position() {
+-    markTime(d.points[0].timeMs); markTime(d.points[1].timeMs)
++    markTime(d.points[0]); markTime(d.points[1])
+@@ -112 +112 @@ internal fun SceneBuilder.forecast() {
+-    val status = forecastStatus(c.candles, c.index(d.points[0].timeMs).roundToInt(), c.index(d.points[1].timeMs).roundToInt(), source, target, d.points[1].timeMs)
++    val status = forecastStatus(c.candles, c.index(d.points[0]).roundToInt(), c.index(d.points[1]).roundToInt(), source, target, d.points[1].timeMs)
+@@ -117 +117 @@ internal fun SceneBuilder.forecast() {
+-    val box = label("${ctx.priceDiff(diff)} (${signed(percent)}%) ${ctx.ticks(diff)}\n${formatDate(d.points[1].timeMs, ctx.zoneId)}\n${(c.index(d.points[1].timeMs) - c.index(d.points[0].timeMs)).roundToInt()} 根K线",
++    val box = label("${ctx.priceDiff(diff)} (${signed(percent)}%) ${ctx.ticks(diff)}\n${formatDate(d.points[1].timeMs, ctx.zoneId)}\n${(c.index(d.points[1]) - c.index(d.points[0])).roundToInt()} 根K线",
+@@ -125,2 +125,2 @@ internal fun SceneBuilder.barsPattern() {
+-    val i1 = c.index(d.points[0].timeMs).roundToInt().coerceIn(0, c.total - 1)
+-    val i2 = c.index(d.points[1].timeMs).roundToInt().coerceIn(0, c.total - 1)
++    val i1 = c.index(d.points[0]).roundToInt().coerceIn(0, c.total - 1)
++    val i2 = c.index(d.points[1]).roundToInt().coerceIn(0, c.total - 1)
+@@ -136 +136 @@ internal fun SceneBuilder.barsPattern() {
+-    val start = c.index(d.points[2].timeMs)
++    val start = c.index(d.points[2])
+@@ -194 +194 @@ internal fun SceneBuilder.ghostFeed() {
+-    val anchors = d.points.map { c.index(it.timeMs) to it.price }
++    val anchors = d.points.map { c.index(it) to it.price }
+@@ -238 +238 @@ internal fun SceneBuilder.anchoredVwap() {
+-    val startBar = c.index(d.points[0].timeMs).roundToInt().coerceIn(0, c.total - 1)
++    val startBar = c.index(d.points[0]).roundToInt().coerceIn(0, c.total - 1)
+@@ -273 +273 @@ internal fun SceneBuilder.anchoredVwap() {
+-    markTime(c.timeAt(startBar.toDouble()))
++    markTime(c.pointAtIndex(startBar.toDouble(), 0.0))
+@@ -324,2 +324,2 @@ internal fun SceneBuilder.volumeProfile() {
+-    val startBar = c.index(d.points[0].timeMs).roundToInt().coerceIn(0, c.total - 1)
+-    val endBar = if (fixed) c.index(d.points[1].timeMs).roundToInt().coerceIn(0, c.total - 1) else c.total - 1
++    val startBar = c.index(d.points[0]).roundToInt().coerceIn(0, c.total - 1)
++    val endBar = if (fixed) c.index(d.points[1]).roundToInt().coerceIn(0, c.total - 1) else c.total - 1
+@@ -361 +361 @@ internal fun SceneBuilder.volumeProfile() {
+-    markTime(c.timeAt(first.toDouble())); markTime(c.timeAt(last.toDouble()))
++    markTime(c.pointAtIndex(first.toDouble(), 0.0)); markTime(c.pointAtIndex(last.toDouble(), 0.0))
+@@ -391,2 +391,2 @@ internal fun SceneBuilder.measureRange() {
+-    val i1 = c.index(d.points[0].timeMs).roundToInt()
+-    val i2 = c.index(d.points[1].timeMs).roundToInt()
++    val i1 = c.index(d.points[0]).roundToInt()
++    val i2 = c.index(d.points[1]).roundToInt()
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/PatternGeometry.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/PatternGeometry.kt
+index c9e81ff..6f1bfd6 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/PatternGeometry.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/PatternGeometry.kt
+@@ -137,2 +137,2 @@ internal fun SceneBuilder.cyclicLines() {
+-    val first = c.index(d.points[0].timeMs)
+-    val unit = c.index(d.points[1].timeMs) - first
++    val first = c.index(d.points[0])
++    val unit = c.index(d.points[1]) - first
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/ShapeGeometry.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/ShapeGeometry.kt
+index 084f137..9f44c4c 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/ShapeGeometry.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/ShapeGeometry.kt
+@@ -27 +27 @@ internal fun SceneBuilder.freehand() {
+-    d.points.firstOrNull()?.let { markTime(it.timeMs) }
++    d.points.firstOrNull()?.let { markTime(it) }
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/TrendGeometry.kt b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/TrendGeometry.kt
+index 386cec1..94c59c1 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/TrendGeometry.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/chart/drawing/TrendGeometry.kt
+@@ -13 +13 @@ internal fun SceneBuilder.statsLines(first: DrawingPoint, second: DrawingPoint,
+-    val bars = (c.index(second.timeMs) - c.index(first.timeMs)).roundToInt()
++    val bars = (c.index(second) - c.index(first)).roundToInt()
+@@ -72 +72 @@ internal fun SceneBuilder.horizontalRay() {
+-    markTime(d.points[0].timeMs)
++    markTime(d.points[0])
+@@ -80 +80 @@ internal fun SceneBuilder.verticalLine() {
+-    markTime(d.points[0].timeMs, always = true)
++    markTime(d.points[0], always = true)
+@@ -89 +89 @@ internal fun SceneBuilder.crossLine() {
+-    markTime(d.points[0].timeMs, always = true)
++    markTime(d.points[0], always = true)
+@@ -152,2 +152,2 @@ internal fun SceneBuilder.regressionTrend() {
+-    val i1 = c.index(d.points[0].timeMs).roundToInt()
+-    val i2 = c.index(d.points[1].timeMs).roundToInt()
++    val i1 = c.index(d.points[0]).roundToInt()
++    val i2 = c.index(d.points[1]).roundToInt()
+@@ -179 +179 @@ internal fun SceneBuilder.regressionTrend() {
+-    markTime(c.timeAt(first.toDouble())); markTime(c.timeAt(last.toDouble()))
++    markTime(c.pointAtIndex(first.toDouble(), 0.0)); markTime(c.pointAtIndex(last.toDouble(), 0.0))
+diff --git a/composeApp/src/commonMain/kotlin/com/unitrading/ui/TradingScreen.kt b/composeApp/src/commonMain/kotlin/com/unitrading/ui/TradingScreen.kt
+index b2fa1ea..3981de4 100644
+--- a/composeApp/src/commonMain/kotlin/com/unitrading/ui/TradingScreen.kt
++++ b/composeApp/src/commonMain/kotlin/com/unitrading/ui/TradingScreen.kt
+@@ -60,0 +61,3 @@ import com.unitrading.chart.LineAction
++import com.unitrading.chart.RangeDiagnosticDialog
++import com.unitrading.chart.RangeDiagnosticTarget
++import com.unitrading.chart.RangeIntervalOptions
+@@ -364,0 +368 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
++        if (plugin is RangeChartFeed) chartSymbols.add(restoring ?: symbol)
+@@ -451,0 +456,3 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
++        val rangeFeed = plugin as? RangeChartFeed
++        var showRangeDiagnostics by remember(plugin) { mutableStateOf(false) }
++        fun rangeTicksFor(chartId: String) = chartPreferences.chartRangeTicks[chartId].takeIf { rangeFeed != null }
+@@ -526 +533,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-        val watchedCharts = listOf(ChartSlot(activeChart, symbol, timeframe)) + liveParkedCharts.values.filter { it.id != activeChart }
++        val watchedCharts = listOf(ChartSlot(activeChart, restoring ?: symbol, timeframe)) + liveParkedCharts.values.filter { it.id != activeChart }
++        val rangeCharts = watchedCharts.mapNotNull { slot ->
++            val ticks = rangeTicksFor(slot.id) ?: return@mapNotNull null
++            val spec = catalog.instruments.firstOrNull { it.symbol == slot.symbol }
++            val series = spec?.executionSymbol?.let { RangeSeries(it, ticks) }
++            RangeDiagnosticTarget(slot.symbol, series, ticks, spec?.priceDecimals ?: 0)
++        }
++        val rangeSeries = rangeCharts.mapNotNull { it.series }.toSet()
++        LaunchedEffect(rangeFeed, rangeSeries) { rangeFeed?.watchRangeCharts(rangeSeries) }
++        DisposableEffect(rangeFeed) { onDispose { rangeFeed?.watchRangeCharts(emptySet()) } }
++        if (rangeFeed != null && showRangeDiagnostics) {
++            RangeDiagnosticDialog(rangeFeed, plugin.descriptor.environment, rangeCharts) { showRangeDiagnostics = false }
++        }
++        val timeCharts = watchedCharts.filter { rangeTicksFor(it.id) == null }
+@@ -528 +548 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-        val regularCharts = watchedCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
++        val regularCharts = timeCharts.filter { chartPreferences.sessionForChart(it.id) == ChartSession.REGULAR }
+@@ -531 +551 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-        val liveSeries = watchedCharts.map { slot ->
++        val liveSeries = timeCharts.map { slot ->
+@@ -660,0 +681,16 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
++        fun setRangeInterval(chartId: String, ticks: Int?) {
++            scope.launch {
++                if (!runtime.chartPreferences.setRangeTicksFor(chartId, ticks)) showNotice("无法保存图表周期，请重试", attention = true)
++            }
++        }
++        fun selectTimeframe(chartId: String, frame: Timeframe) {
++            activateChart(chartId)
++            if (activeChart != chartId) return
++            timeframe = frame
++            if (rangeTicksFor(chartId) != null) setRangeInterval(chartId, null)
++        }
++        fun intervalsFor(chartId: String) = if (rangeFeed == null) intervals else intervals.copy(
++            range = RangeIntervalOptions(rangeTicksFor(chartId),
++                onSelect = { ticks -> setRangeInterval(chartId, ticks) },
++                onDiagnostics = { showRangeDiagnostics = true }),
++        )
+@@ -668,0 +705 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
++            val sourceRange = rangeTicksFor(sourceId)
+@@ -675,0 +713 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
++                    if (!runtime.chartPreferences.setRangeTicksFor(id, sourceRange)) error("图表周期无法保存")
+@@ -696,0 +735 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
++            rangeTicksFor(source.id)?.let { ticks -> missing.forEach { setRangeInterval(it, ticks) } }
+@@ -1286,3 +1325,19 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-                    val regularSession = chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
+-                    val sessionResult = displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
+-                    val olderHistory = remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
++                    val rangeTicks = rangeTicksFor(chartId)
++                    val rangeKey = if (rangeTicks != null && shownExecution != null) RangeSeries(shownExecution, rangeTicks) else null
++                    val rangeSnapshot = if (rangeKey != null && rangeFeed != null) {
++                        val updates = remember(rangeFeed, rangeKey) { rangeFeed.rangeCharts.map { it[rangeKey] }.distinctUntilChanged() }
++                        updates.collectAsState(rangeFeed.rangeCharts.value[rangeKey]).value
++                    } else null
++                    val rangeBars = if (rangeTicks != null) rangeSnapshot?.candles.orEmpty() else null
++                    val rangeNotice = if (rangeTicks == null) null else when {
++                        shownExecution == null -> "等待连续合约匹配实际月份"
++                        rangeSnapshot?.issue != null -> rangeSnapshot.issue.label
++                        !market.connected -> "Range 行情连接中断，等待重连"
++                        rangeSnapshot?.historyBars == null -> "正在获取券商 Range 行情"
++                        rangeBars.isNullOrEmpty() -> "当前合约暂未返回 Range K 线"
++                        else -> null
++                    }
++                    val regularSession = rangeTicks == null && chartPreferences.sessionForChart(chartId) == ChartSession.REGULAR
++                    val sessionResult = if (rangeBars == null) displayedChartHistory(plugin, shownInstrument.symbol, shownTimeframe, regularSession, market.revision)
++                    else SessionResult(remember(rangeBars) { rangeBars.map(RangeCandle::asCandle) }, rangeNotice)
++                    val olderHistory = if (rangeBars != null) null else remember(plugin, shownInstrument.symbol, shownTimeframe, regularSession) {
+@@ -1376 +1431 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-                    TradingChart("$brokerId/$displayedAccountId/${plugin.hashCode()}", shownInstrument, shownQuote, shownCandles, shownTimeframe, { frame -> activateChart(chartId); timeframe = frame },
++                    TradingChart("$brokerId/$displayedAccountId/${plugin.hashCode()}", shownInstrument, shownQuote, shownCandles, shownTimeframe, { frame -> selectTimeframe(chartId, frame) },
+@@ -1382 +1437,2 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-                        instruments = watchInstruments, onSymbol = { value -> activateChart(chartId); chooseSymbol(value) }, intervals = intervals, connected = market.connected,
++                        instruments = watchInstruments, onSymbol = { value -> activateChart(chartId); chooseSymbol(value) }, intervals = intervalsFor(chartId),
++                        connected = market.connected && (rangeTicks == null || rangeSnapshot?.subscribed == true),
+@@ -1400,0 +1457 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
++                            rangeBars = rangeBars, rangeSeries = rangeKey,
+@@ -1407 +1464 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-                            historyNotice = olderHistory?.notice,
++                            historyNotice = rangeNotice ?: olderHistory?.notice,
+@@ -1480 +1537 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-                        { value -> work { chooseSymbol(value) } }, selectedFrame, { value -> work { timeframe = value } }, intervals,
++                        { value -> work { chooseSymbol(value) } }, selectedFrame, { value -> selectTimeframe(target, value) }, intervalsFor(target),
+@@ -1503 +1560 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
+-                            if (desktopStyle) ChartSessionControls(chartPreferences.sessionForChart(target),
++                            if (desktopStyle && rangeTicksFor(target) == null) ChartSessionControls(chartPreferences.sessionForChart(target),
+diff --git a/composeApp/src/desktopTest/kotlin/com/unitrading/ui/RangeWorkspaceUiTest.kt b/composeApp/src/desktopTest/kotlin/com/unitrading/ui/RangeWorkspaceUiTest.kt
+new file mode 100644
+index 0000000..3453e54
+--- /dev/null
++++ b/composeApp/src/desktopTest/kotlin/com/unitrading/ui/RangeWorkspaceUiTest.kt
+@@ -0,0 +1,90 @@
++package com.unitrading.ui
++
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.requiredSize
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.test.*
++import androidx.compose.ui.unit.Density
++import androidx.compose.ui.unit.dp
++import com.unitrading.app.MemorySnapshotStore
++import com.unitrading.app.TradingRuntime
++import com.unitrading.broker.*
++import kotlinx.coroutines.flow.MutableStateFlow
++import org.junit.Test
++import kotlin.test.assertEquals
++import kotlin.test.assertTrue
++
++@OptIn(ExperimentalTestApi::class)
++class RangeWorkspaceUiTest {
++    private class Broker(val timeBroker: OfflineOrderBroker = OfflineOrderBroker()) : BrokerPlugin by timeBroker, RangeChartFeed {
++        override val rangeCharts = MutableStateFlow(emptyMap<RangeSeries, RangeChartSnapshot>())
++        val watched = mutableListOf<Set<RangeSeries>>()
++        override fun watchRangeCharts(series: Set<RangeSeries>) {
++            watched += series
++            val before = rangeCharts.value
++            rangeCharts.value = series.associateWith { key ->
++                before[key] ?: RangeChartSnapshot(
++                    candles = (0..39).map { i ->
++                        val at = timeBroker.time - 60_000 + i / 2 * 2_000
++                        RangeCandle("bar-$i", at, 549975, 550125, 549950, 550075, 8)
++                    },
++                    requestedAtMs = timeBroker.time, subscribed = true, historyBars = 40,
++                )
++            }
++        }
++        override fun retryRangeChart(series: RangeSeries) {}
++        fun update(series: RangeSeries) {
++            val before = rangeCharts.value.getValue(series)
++            val last = before.candles.last()
++            val next = last.copy(key = "new", high = 550975, close = 550925)
++            rangeCharts.value = rangeCharts.value + (series to before.copy(candles = before.candles + next,
++                liveUpdates = 1, lastLiveAtMs = timeBroker.time))
++        }
++    }
++
++    @Test fun desktopRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.DESKTOP)
++    @Test fun tabletRangeTabsShareDuplicatesAndRenderTheirOwnBars() = verify(ChartPlatform.ANDROID)
++
++    private fun verify(platform: ChartPlatform) = runDesktopComposeUiTest(width = 1440, height = 900) {
++        val broker = Broker()
++        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
++        runtime.marketWatch.update(broker.descriptor.id, listOf("TESTZ6", "OTHRZ6"))
++        val windows = FakePanelWindows()
++        setContent {
++            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides platform,
++                LocalPanelWindowHost provides windows.takeIf { platform == ChartPlatform.DESKTOP }) {
++                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
++            }
++        }
++        fun choose(ticks: Int) {
++            onNodeWithTag("interval-menu").performScrollTo().performClick()
++            onNodeWithTag("range-option-$ticks").performClick()
++            waitForIdle()
++        }
++        val first = RangeSeries("TESTZ6", 4)
++        val second = RangeSeries("TESTZ6", 8)
++        choose(4)
++        waitUntil(5_000) { broker.rangeCharts.value.keys == setOf(first) }
++        onNodeWithTag("trading-chart").assertExists()
++        onNodeWithTag("chart-new-workspace").performScrollTo().performClick()
++        waitUntil(10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
++        assertEquals(setOf(first), broker.rangeCharts.value.keys)
++        choose(8)
++        waitUntil(5_000) { broker.rangeCharts.value.keys == setOf(first, second) }
++        onNodeWithTag("workspace-tab-main").performClick()
++        onNodeWithTag("range-interval-active").assertTextContains("4r")
++        runOnIdle { broker.update(second) }
++        onNodeWithTag("interval-menu").performScrollTo().performClick()
++        onNodeWithTag("range-diagnostics").performClick()
++        onNodeWithTag("range-diagnostic-report").assertTextContains("5509.25", substring = true)
++        onNodeWithText("关闭").performClick()
++        onNodeWithTag("workspace-tab-c1").performClick()
++        onNodeWithTag("range-interval-active").assertTextContains("8r")
++        onNodeWithText("5509.25", useUnmergedTree = true).assertExists()
++        onNodeWithTag("interval-inline-5").performScrollTo().performClick()
++        waitUntil(5_000) { broker.rangeCharts.value.keys == setOf(first) && broker.timeBroker.watched.lastOrNull()?.contains("TESTZ6" to Timeframe.M5) == true }
++        assertTrue(broker.timeBroker.placed.isEmpty())
++    }
++}
+diff --git a/docs/release-notes.md b/docs/release-notes.md
+index c355507..7ac5627 100644
+--- a/docs/release-notes.md
++++ b/docs/release-notes.md
+@@ -6,0 +7 @@
++- Tradovate 和 Rithmic 图表可选择 Range 周期，按实际月份订阅券商的历史和实时范围 K 线。图表按 K 线顺序排列，时间标签显示实际时刻，各标签保留独立周期并提供只读行情诊断。
+@@ -11,0 +13 @@
++- Add broker-native Range charts for Tradovate and Rithmic. Each tab keeps its own interval, plots bars by sequence with their actual timestamps, and can display read-only subscription diagnostics.
+diff --git a/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RangeBarRequest.kt b/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RangeBarRequest.kt
+index ec4941e..1fc6379 100644
+--- a/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RangeBarRequest.kt
++++ b/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RangeBarRequest.kt
+@@ -3 +3,7 @@ package com.unitrading.rithmic
+-/** R | Protocol range-bar fields. The specifier is kept as supplied until the server's units are verified. */
++import com.unitrading.broker.RangeCandle
++import com.unitrading.broker.RangeSeries
++import com.unitrading.broker.checkedMultiply
++import com.unitrading.broker.formatFixed
++import com.unitrading.broker.parseFixed
++
++/** The history plant uses the tick-bar family for tick, volume and price-range bars. */
+@@ -8,0 +15,5 @@ internal object RangeBarFields {
++    const val BAR_SECONDS = 119202
++    const val BAR_USECS = 119203
++    const val VOLUME = 119205
++    const val SEQUENCE = 119225
++    const val DIRECTION_LAST = 2
+@@ -23,0 +35,51 @@ internal fun ProtoWriter.rangeBarSubscription(symbol: String, exchange: String,
++
++internal data class RithmicRangeRequest(val series: RangeSeries, val spec: RithmicSpec) {
++    private val rangeUnits = checkedMultiply(spec.instrument.tickSize, series.ticks.toLong())
++    // Rithmic's specified range is a price distance. Tradovate's size is a count of increments.
++    val specifier = formatFixed(rangeUnits, spec.scale.decimals)
++
++    fun matches(message: ProtoMessage, historical: Boolean): Boolean {
++        val symbol = message.str(Rf.SYMBOL)?.trim()
++        val exchange = message.str(Rf.EXCHANGE)?.trim()
++        val type = message.int(Rf.BAR_TYPE)
++        val subtype = message.int(RangeBarFields.SUBTYPE)
++        val width = message.str(RangeBarFields.SPECIFIER)?.trim()
++        val widthUnits = width?.let { parseFixed(if ('.' in it) it.trimEnd('0').trimEnd('.') else it, spec.scale.decimals) }
++        return (if (historical) symbol == null || symbol == series.symbol else symbol == series.symbol) &&
++            (if (historical) exchange == null || exchange == spec.exchange else exchange == spec.exchange) &&
++            (if (historical) type == null || type == RangeBarFields.RANGE else type == RangeBarFields.RANGE) &&
++            (subtype == null || subtype == RangeBarFields.REGULAR) &&
++            (if (width == null) historical else widthUnits == rangeUnits)
++    }
++
++    fun replay(writer: ProtoWriter, start: Int, end: Int, count: Int) = with(writer) {
++        rangeBarIdentity(series.symbol, spec.exchange, specifier)
++        int32(Rf.START_INDEX, start)
++        int32(Rf.FINISH_INDEX, end)
++        int32(Rf.USER_MAX_COUNT, count)
++        int32(Rf.DIRECTION, RangeBarFields.DIRECTION_LAST)
++        int32(Rf.TIME_ORDER, RithmicEnums.TIME_ORDER_FORWARDS)
++    }
++
++    fun subscribe(writer: ProtoWriter, enable: Boolean) =
++        writer.rangeBarSubscription(series.symbol, spec.exchange, specifier, enable)
++}
++
++internal fun decodeRithmicRangeBar(message: ProtoMessage, spec: RithmicSpec): RangeCandle? {
++    val seconds = message.values(RangeBarFields.BAR_SECONDS).mapNotNull { (it as? ProtoValue.Varint)?.value }
++    val micros = message.values(RangeBarFields.BAR_USECS).mapNotNull { (it as? ProtoValue.Varint)?.value }
++    val start = seconds.firstOrNull()?.takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return null
++    val fraction = micros.firstOrNull()?.takeIf { it in 0..999_999 } ?: if (micros.isEmpty()) 0L else return null
++    val open = message.double(Rf.OPEN_PRICE)?.let(spec.scale::units) ?: return null
++    val high = message.double(Rf.HIGH_PRICE)?.let(spec.scale::units) ?: return null
++    val low = message.double(Rf.LOW_PRICE)?.let(spec.scale::units) ?: return null
++    val close = message.double(Rf.CLOSE_PRICE)?.let(spec.scale::units) ?: return null
++    if (high < maxOf(open, close) || low > minOf(open, close)) return null
++    val volume = message.long(RangeBarFields.VOLUME)?.takeIf { it >= 0 }
++    val firstSequence = message.strings(RangeBarFields.SEQUENCE).firstOrNull()?.takeIf { it.isNotBlank() && it.length <= 128 }
++    // A completed bar can be observed in both replay and live. Use the first trade's sequence,
++    // with its full opening stamp; older servers may only return the opening/closing stamps and OHLCV.
++    val key = if (firstSequence != null) "seq:$start:$fraction:$firstSequence"
++        else "bar:$start:$fraction:${seconds.last()}:${micros.lastOrNull()}:$open:$high:$low:$close:$volume"
++    return RangeCandle(key, start * 1_000 + fraction / 1_000, open, high, low, close, volume)
++}
+diff --git a/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicBroker.kt b/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicBroker.kt
+index f44997c..6e27358 100644
+--- a/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicBroker.kt
++++ b/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicBroker.kt
+@@ -46 +46 @@ class RithmicBroker(
+-) : BrokerPlugin, RegularChartHistory {
++) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
+@@ -121,0 +122,6 @@ class RithmicBroker(
++    private val rangeTargets = MutableStateFlow(emptySet<RangeSeries>())
++    private val mutableRangeCharts = MutableStateFlow(emptyMap<RangeSeries, RangeChartSnapshot>())
++    override val rangeCharts = mutableRangeCharts.asStateFlow()
++    private val rangeChartLock = Mutex()
++    private val rangeReplaySlots = Semaphore(2)
++    private val rangeSubscriptions = mutableMapOf<RangeSeries, RithmicRangeStream>()
+@@ -163,0 +170 @@ class RithmicBroker(
++                resetRangeCharts()
+@@ -221,0 +229 @@ class RithmicBroker(
++        reconcileRangeCharts()
+@@ -235,0 +244 @@ class RithmicBroker(
++                    resetRangeCharts()
+@@ -435 +444,4 @@ class RithmicBroker(
+-            lock.withLock { connected = false; marketReady = false; problem = "已断开"; resetOrderFlow("已断开，逐笔窗口已清空"); publish() }
++            lock.withLock {
++                connected = false; marketReady = false; problem = "已断开"
++                resetRangeCharts(); resetOrderFlow("已断开，逐笔窗口已清空"); publish()
++            }
+@@ -585,0 +598,19 @@ class RithmicBroker(
++            Rt.TICK_BAR -> {
++                if (!marketReady || message.int(Rf.BAR_TYPE) != RangeBarFields.RANGE) return@withLock
++                val symbol = message.str(Rf.SYMBOL)?.trim()
++                val exchange = message.str(Rf.EXCHANGE)?.trim()
++                val candidates = rangeSubscriptions.values.filter {
++                    it.request.series in rangeTargets.value && it.request.series.symbol == symbol && it.request.spec.exchange == exchange
++                }
++                val stream = candidates.singleOrNull { it.request.matches(message, historical = false) }
++                if (stream != null) {
++                    stream.live(message, now())
++                    publishRange(stream)
++                } else if (message.str(RangeBarFields.SPECIFIER).isNullOrBlank()) {
++                    // Without the size an update cannot be routed safely to either size of the same contract.
++                    for (candidate in candidates) {
++                        candidate.reject(RangeChartIssue.FORMAT_UNSUPPORTED)
++                        publishRange(candidate)
++                    }
++                }
++            }
+@@ -980,0 +1012,112 @@ class RithmicBroker(
++    override fun watchRangeCharts(series: Set<RangeSeries>) {
++        if (!stopped && rangeTargets.value != series) {
++            rangeTargets.value = series.toSet()
++            reconcileRangeCharts()
++        }
++    }
++
++    override fun retryRangeChart(series: RangeSeries) {
++        if (!stopped && series in rangeTargets.value) reconcileRangeCharts(retry = series)
++    }
++
++    /** Chart subscriptions are reconciled serially. Each replay runs independently on the history plant. */
++    private fun reconcileRangeCharts(retry: RangeSeries? = null) {
++        if (rangeTargets.value.isEmpty() && mutableRangeCharts.value.isEmpty()) return
++        scope.launch {
++            rangeChartLock.withLock watchLock@ {
++                val plant = historyPlant
++                val desired = rangeTargets.value
++                val retired = lock.withLock {
++                    val changes = rangeSubscriptionChange(rangeSubscriptions.keys, desired)
++                    val keys = changes.unsubscribe + listOfNotNull(retry)
++                    mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in desired && it != retry }
++                    keys.mapNotNull(rangeSubscriptions::remove)
++                }
++                for (stream in retired) {
++                    stream.replayJob?.cancel()
++                    if (plant != null && marketReady && historyPlant === plant) unsubscribeRange(plant, stream)
++                }
++                if (plant == null || !marketReady || stopped) return@watchLock
++                for (series in desired) {
++                    if (series !in rangeTargets.value || !marketReady || historyPlant !== plant || stopped) continue
++                    val stream = lock.withLock streamLock@ {
++                        if (series in rangeSubscriptions || mutableRangeCharts.value[series]?.issue == RangeChartIssue.REQUEST_FAILED) return@streamLock null
++                        val spec = specs[series.symbol] ?: return@streamLock null
++                        RithmicRangeStream(RithmicRangeRequest(series, spec), now()).also {
++                            rangeSubscriptions[series] = it
++                            publishRange(it)
++                        }
++                    } ?: continue
++                    try {
++                        plant.request(Rt.REQUEST_TICK_BAR_UPDATE, 8_000) { stream.request.subscribe(this, true) }
++                            .requireRangeSuccess(Rt.RESPONSE_TICK_BAR_UPDATE)
++                        lock.withLock {
++                            if (rangeSubscriptions[series] === stream && historyPlant === plant && marketReady && series in rangeTargets.value) {
++                                stream.subscribed()
++                                publishRange(stream)
++                                stream.replayJob = scope.launch { loadRangeHistory(plant, stream) }
++                            }
++                        }
++                    } catch (cancel: CancellationException) { throw cancel }
++                    catch (error: Exception) {
++                        if (historyPlant === plant && marketReady) unsubscribeRange(plant, stream)
++                        lock.withLock {
++                            if (rangeSubscriptions[series] === stream) {
++                                rangeSubscriptions.remove(series)
++                                setRangeSnapshot(series, stream.snapshot.copy(issue = RangeChartIssue.REQUEST_FAILED, serverCode = rangeCode(error)))
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    private suspend fun unsubscribeRange(plant: RithmicPlant, stream: RithmicRangeStream) {
++        try {
++            plant.request(Rt.REQUEST_TICK_BAR_UPDATE, 5_000) { stream.request.subscribe(this, false) }
++        } catch (cancel: CancellationException) { throw cancel }
++        catch (_: Exception) { /* A dead plant releases all of its subscriptions. */ }
++    }
++
++    private suspend fun loadRangeHistory(plant: RithmicPlant, stream: RithmicRangeStream) = rangeReplaySlots.withPermit {
++        val series = stream.request.series
++        try {
++            val end = (now() / 1_000).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
++            val start = (end - 7 * 86_400).coerceAtLeast(1)
++            val parts = plant.request(Rt.REQUEST_TICK_BAR_REPLAY, 45_000) {
++                stream.request.replay(this, start, end, RANGE_HISTORY_BARS)
++            }
++            check(parts.lastOrNull()?.templateId == Rt.RESPONSE_TICK_BAR_REPLAY)
++            lock.withLock {
++                if (historyPlant === plant && marketReady && rangeSubscriptions[series] === stream && series in rangeTargets.value) {
++                    stream.completeHistory(parts)
++                    publishRange(stream)
++                }
++            }
++        } catch (cancel: CancellationException) { throw cancel }
++        catch (error: Exception) {
++            lock.withLock {
++                if (historyPlant === plant && marketReady && rangeSubscriptions[series] === stream) {
++                    stream.historyFailed(rangeCode(error))
++                    publishRange(stream)
++                }
++            }
++        }
++    }
++
++    /** All stream and snapshot mutations occur under the broker lock. */
++    private fun publishRange(stream: RithmicRangeStream) = setRangeSnapshot(stream.request.series, stream.snapshot)
++
++    private fun setRangeSnapshot(series: RangeSeries, snapshot: RangeChartSnapshot) {
++        if (series in rangeTargets.value) mutableRangeCharts.value = mutableRangeCharts.value + (series to snapshot)
++    }
++
++    private fun resetRangeCharts() {
++        rangeSubscriptions.values.forEach { it.replayJob?.cancel() }
++        rangeSubscriptions.clear()
++        mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in rangeTargets.value }.mapValues { (_, snapshot) ->
++            snapshot.copy(subscribed = false, issue = RangeChartIssue.DISCONNECTED)
++        }
++    }
++
+diff --git a/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicProtocol.kt b/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicProtocol.kt
+index e938a9d..0ed1e46 100644
+--- a/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicProtocol.kt
++++ b/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicProtocol.kt
+@@ -204,0 +205,4 @@ internal object Rt {
++    const val REQUEST_TICK_BAR_UPDATE = 204
++    const val RESPONSE_TICK_BAR_UPDATE = 205
++    const val REQUEST_TICK_BAR_REPLAY = 206
++    const val RESPONSE_TICK_BAR_REPLAY = 207
+@@ -205,0 +210 @@ internal object Rt {
++    const val TICK_BAR = 251
+diff --git a/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicRangeStream.kt b/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicRangeStream.kt
+new file mode 100644
+index 0000000..74f65da
+--- /dev/null
++++ b/rithmic-broker/src/commonMain/kotlin/com/unitrading/rithmic/RithmicRangeStream.kt
+@@ -0,0 +1,70 @@
++package com.unitrading.rithmic
++
++import com.unitrading.broker.RangeCandle
++import com.unitrading.broker.RangeCandleBook
++import com.unitrading.broker.RangeChartIssue
++import com.unitrading.broker.RangeChartSnapshot
++import kotlinx.coroutines.Job
++
++internal const val RANGE_HISTORY_BARS = 2_000
++
++internal class RithmicRangeStream(val request: RithmicRangeRequest, requestedAt: Long) {
++    private val book = RangeCandleBook(RANGE_HISTORY_BARS)
++    var replayJob: Job? = null
++    var snapshot = RangeChartSnapshot(requestedAtMs = requestedAt)
++        private set
++
++    fun subscribed() {
++        snapshot = snapshot.copy(subscribed = true)
++    }
++
++    fun completeHistory(parts: List<ProtoMessage>) {
++        val rows = parts.filter { it.has(RangeBarFields.BAR_SECONDS) || it.has(Rf.OPEN_PRICE) }
++        val history = rows.mapNotNull { message ->
++            message.takeIf { it.templateId == Rt.RESPONSE_TICK_BAR_REPLAY && request.matches(it, historical = true) }
++                ?.let { decodeRithmicRangeBar(it, request.spec) }
++        }
++        if (history.size != rows.size) {
++            reject(RangeChartIssue.FORMAT_UNSUPPORTED)
++            return
++        }
++        // The live feed is started before replay. When they overlap, the live version wins, in the
++        // position of the original bar, so multiple bars within one millisecond retain their order.
++        val merged = LinkedHashMap<String, RangeCandle>()
++        (history + book.candles).forEach { merged[it.key] = it }
++        if (!book.replace(merged.values.sortedBy { it.timeMs })) {
++            reject(RangeChartIssue.INVALID_UPDATE)
++            return
++        }
++        snapshot = snapshot.copy(candles = book.candles, historyBars = history.size)
++    }
++
++    fun live(message: ProtoMessage, receivedAt: Long) {
++        val bar = decodeRithmicRangeBar(message, request.spec)
++        if (bar == null) {
++            reject(RangeChartIssue.FORMAT_UNSUPPORTED)
++            return
++        }
++        if (!book.update(listOf(bar))) {
++            reject(RangeChartIssue.INVALID_UPDATE)
++            return
++        }
++        snapshot = snapshot.copy(candles = book.candles, liveUpdates = snapshot.liveUpdates + 1, lastLiveAtMs = receivedAt)
++    }
++
++    fun reject(issue: RangeChartIssue) {
++        snapshot = snapshot.copy(issue = issue, rejectedPackets = snapshot.rejectedPackets + 1)
++    }
++
++    fun historyFailed(code: Int?) {
++        snapshot = snapshot.copy(issue = RangeChartIssue.HISTORY_UNAVAILABLE, serverCode = code)
++    }
++}
++
++internal fun List<ProtoMessage>.requireRangeSuccess(template: Int) {
++    val reply = lastOrNull()
++    if (reply?.templateId == template && reply.rpCode().firstOrNull() == "0") return
++    throw RithmicRemoteException(reply?.rpCode()?.firstOrNull() ?: "no-ack", "Rithmic Range 订阅未确认")
++}
++
++internal fun rangeCode(error: Exception) = (error as? RithmicRemoteException)?.code?.toIntOrNull()
+diff --git a/rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/FakeRithmicServer.kt b/rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/FakeRithmicServer.kt
+index 4206605..8d8b2e7 100644
+--- a/rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/FakeRithmicServer.kt
++++ b/rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/FakeRithmicServer.kt
+@@ -199,0 +200,10 @@ internal class FakeRithmicServer : RithmicWire {
++            Rt.REQUEST_TICK_BAR_UPDATE -> reply(Rt.RESPONSE_TICK_BAR_UPDATE)
++            Rt.REQUEST_TICK_BAR_REPLAY -> {
++                val symbol = m.str(Rf.SYMBOL) ?: ""
++                val width = m.str(RangeBarFields.SPECIFIER) ?: ""
++                // Two bars open within the same millisecond but have separate first-trade sequences.
++                for (index in 0..1) reply(Rt.RESPONSE_TICK_BAR_REPLAY, terminal = false) {
++                    rangeTestBar(symbol, width, (FAKE_TIME / 1_000).toInt() - 65, index, "history$index", 5500.75)
++                }
++                reply(Rt.RESPONSE_TICK_BAR_REPLAY)
++            }
+@@ -293,0 +304,10 @@ internal class FakeRithmicServer : RithmicWire {
++internal fun ProtoWriter.rangeTestBar(symbol: String, specifier: String, seconds: Int, micros: Int, sequence: String, close: Double) {
++    rangeBarIdentity(symbol, "CME", specifier)
++    int32(RangeBarFields.BAR_SECONDS, seconds); int32(RangeBarFields.BAR_USECS, micros)
++    int32(RangeBarFields.BAR_SECONDS, seconds + 1); int32(RangeBarFields.BAR_USECS, micros)
++    string(RangeBarFields.SEQUENCE, sequence)
++    double(Rf.OPEN_PRICE, 5500.0); double(Rf.HIGH_PRICE, 5503.0)
++    double(Rf.LOW_PRICE, 5499.0); double(Rf.CLOSE_PRICE, close)
++    int64(RangeBarFields.VOLUME, 120)
++}
++
+diff --git a/rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RithmicBrokerTest.kt b/rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RithmicBrokerTest.kt
+index ab79ed0..331888f 100644
+--- a/rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RithmicBrokerTest.kt
++++ b/rithmic-broker/src/commonTest/kotlin/com/unitrading/rithmic/RithmicBrokerTest.kt
+@@ -1131,0 +1132,42 @@ class RithmicBrokerTest {
++    @Test fun nativeRangeUsesPriceWidthsAndResubscribesAllOpenSeriesAfterADrop() = runTest {
++        val server = FakeRithmicServer().apply { knownSymbols["MNQZ6"] = "CME" }
++        val broker = ready(server)
++        broker.searchInstruments("MNQZ6")
++        val mes4 = RangeSeries("MESZ6", 4)
++        val mes8 = RangeSeries("MESZ6", 8)
++        val mnq12 = RangeSeries("MNQZ6", 12)
++        broker.watchRangeCharts(linkedSetOf(mes4, mes8, mnq12))
++        runCurrent()
++        fun updates() = server.requests(Rt.REQUEST_TICK_BAR_UPDATE)
++        assertEquals(listOf("1.00", "2.00", "3.00"), updates().map { it.str(RangeBarFields.SPECIFIER) })
++        assertTrue(broker.rangeCharts.value.values.all { it.subscribed && it.historyBars == 2 && it.candles.map { bar -> bar.timeMs }.distinct().size == 1 })
++        assertEquals(3, broker.rangeCharts.value.size)
++        broker.watchRangeCharts(linkedSetOf(mnq12, mes8, mes4))
++        runCurrent()
++        assertEquals(3, updates().size)
++        fun sendRange(series: RangeSeries, width: String, close: Double) = server.plant(RithmicEnums.INFRA_HISTORY).push {
++            int32(Rf.TEMPLATE_ID, Rt.TICK_BAR)
++            rangeTestBar(series.symbol, width, (FAKE_TIME / 1_000).toInt(), 25, "live1", close)
++        }
++        sendRange(mes4, "1.000000", 5501.0)
++        sendRange(mes8, "2", 5502.0)
++        sendRange(mnq12, "3.0", 5503.0)
++        runCurrent()
++        assertEquals(listOf(550100L, 550200L, 550300L),
++            listOf(mes4, mes8, mnq12).map { broker.rangeCharts.value.getValue(it).candles.last().close })
++        assertTrue(broker.rangeCharts.value.values.all { it.liveUpdates == 1 })
++        broker.watchRangeCharts(setOf(mes8, mnq12))
++        runCurrent()
++        assertEquals(RithmicEnums.REQUEST_UNSUBSCRIBE, updates().last().int(Rf.REQUEST))
++        assertEquals("1.00", updates().last().str(RangeBarFields.SPECIFIER))
++        assertFalse(mes4 in broker.rangeCharts.value)
++        server.plant(RithmicEnums.INFRA_HISTORY).drop()
++        runCurrent()
++        assertTrue(broker.rangeCharts.value.values.all { it.issue == RangeChartIssue.DISCONNECTED && !it.subscribed })
++        advanceTimeBy(3_001)
++        runCurrent()
++        assertEquals(setOf(mes8, mnq12), broker.rangeCharts.value.keys)
++        assertTrue(broker.rangeCharts.value.values.all { it.subscribed && it.historyBars == 2 })
++        assertEquals(listOf("2.00", "3.00"), updates().takeLast(2).map { it.str(RangeBarFields.SPECIFIER) })
++    }
++
+diff --git a/tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateBroker.kt b/tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateBroker.kt
+index 8bd4b43..c1acc0f 100644
+--- a/tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateBroker.kt
++++ b/tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateBroker.kt
+@@ -37 +37 @@ class TradovateBroker(
+-) : BrokerPlugin, RegularChartHistory {
++) : BrokerPlugin, RegularChartHistory, RangeChartFeed {
+@@ -158,0 +159,5 @@ class TradovateBroker(
++    private val rangeTargets = MutableStateFlow(emptySet<RangeSeries>())
++    private val mutableRangeCharts = MutableStateFlow(emptyMap<RangeSeries, RangeChartSnapshot>())
++    override val rangeCharts = mutableRangeCharts.asStateFlow()
++    private val rangeSubscriptions = mutableMapOf<RangeSeries, TradovateRangeStream>()
++    private val rangeChannels = mutableMapOf<String, TradovateRangeStream>()
+@@ -276,0 +282 @@ class TradovateBroker(
++        reconcileRangeCharts()
+@@ -486,0 +493 @@ class TradovateBroker(
++                scope.launch { lock.withLock { if (!marketReady) resetRangeCharts() } }
+@@ -518,0 +526 @@ class TradovateBroker(
++                    lock.withLock { resetRangeCharts() }
+@@ -534,0 +543 @@ class TradovateBroker(
++            lock.withLock { resetRangeCharts() }
+@@ -1326,0 +1336,98 @@ class TradovateBroker(
++    override fun watchRangeCharts(series: Set<RangeSeries>) {
++        if (!stopped && rangeTargets.value != series) {
++            rangeTargets.value = series.toSet()
++            reconcileRangeCharts()
++        }
++    }
++
++    override fun retryRangeChart(series: RangeSeries) {
++        if (!stopped && series in rangeTargets.value) reconcileRangeCharts(retry = series)
++    }
++
++    private fun reconcileRangeCharts(retry: RangeSeries? = null) {
++        if (rangeTargets.value.isEmpty() && mutableRangeCharts.value.isEmpty()) return
++        scope.launch {
++            chartWatchLock.withLock watchLock@ {
++                val socket = marketSocket
++                val desired = rangeTargets.value
++                val ids = lock.withLock {
++                    val changes = rangeSubscriptionChange(rangeSubscriptions.keys, desired)
++                    mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in desired && it != retry }
++                    (changes.unsubscribe + listOfNotNull(retry)).mapNotNull { series ->
++                        val stream = rangeSubscriptions.remove(series) ?: return@mapNotNull null
++                        stream.historyTimeout?.cancel()
++                        for (id in listOfNotNull(stream.historicalId, stream.realtimeId)) {
++                            cancelledChartIds.add(id)
++                            rangeChannels.remove(id)
++                        }
++                        stream.cancelId
++                    }
++                }
++                if (socket == null || !marketReady || stopped) return@watchLock
++                if (ids.isNotEmpty()) cancelExtraCharts(socket, ids)
++                for (series in desired) {
++                    if (series !in rangeTargets.value || !marketReady || marketSocket !== socket || stopped) continue
++                    val stream = lock.withLock {
++                        if (series in rangeSubscriptions || mutableRangeCharts.value[series]?.issue == RangeChartIssue.REQUEST_FAILED) null
++                        else TradovateRangeStream(series, now()).also {
++                            rangeSubscriptions[series] = it
++                            setRangeSnapshot(series, it.snapshot)
++                        }
++                    } ?: continue
++                    try {
++                        val overflow = lock.withLock { earlyChartOverflow }
++                        val response = requestMarketChart(socket, rangeChartRequest(series, RANGE_HISTORY_BARS))
++                        lock.withLock {
++                            if (marketSocket !== socket || rangeSubscriptions[series] !== stream) return@withLock
++                            stream.bind(response)
++                            for (id in listOfNotNull(stream.historicalId, stream.realtimeId)) {
++                                cancelledChartIds.remove(id)
++                                pendingChartCancellations.remove(id)
++                                rangeChannels[id] = stream
++                            }
++                            drainEarlyCharts()
++                            if (overflow != earlyChartOverflow) stream.historyFailed()
++                            setRangeSnapshot(series, stream.snapshot)
++                            if (stream.snapshot.historyBars == null) stream.historyTimeout = scope.launch {
++                                delay(30_000)
++                                lock.withLock {
++                                    if (rangeSubscriptions[series] === stream && marketReady) {
++                                        stream.historyFailed()
++                                        setRangeSnapshot(series, stream.snapshot)
++                                    }
++                                }
++                            }
++                        }
++                    } catch (error: TimeoutCancellationException) {
++                        // A late acknowledgement could otherwise leave a live chart with no owner.
++                        resetChartConnection(socket)
++                    } catch (cancel: CancellationException) { throw cancel }
++                    catch (error: Exception) {
++                        val code = (error as? TradovateRemoteException)?.status
++                        if (code == 0) resetChartConnection(socket)
++                        lock.withLock {
++                            if (rangeSubscriptions[series] === stream) {
++                                rangeSubscriptions.remove(series)
++                                setRangeSnapshot(series, stream.snapshot.copy(issue = RangeChartIssue.REQUEST_FAILED, serverCode = code))
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    /** Protected by the broker lock; market state and time-bar caches never carry range data. */
++    private fun setRangeSnapshot(series: RangeSeries, snapshot: RangeChartSnapshot) {
++        if (series in rangeTargets.value) mutableRangeCharts.value = mutableRangeCharts.value + (series to snapshot)
++    }
++
++    private fun resetRangeCharts() {
++        rangeSubscriptions.values.forEach { it.historyTimeout?.cancel() }
++        rangeSubscriptions.clear()
++        rangeChannels.clear()
++        mutableRangeCharts.value = mutableRangeCharts.value.filterKeys { it in rangeTargets.value }.mapValues { (_, snapshot) ->
++            snapshot.copy(subscribed = false, issue = RangeChartIssue.DISCONNECTED)
++        }
++    }
++
+@@ -1547 +1654 @@ class TradovateBroker(
+-        lock.withLock { marketReady = false; problem = "历史订阅超时，正在重建行情连接"; publish() }
++        lock.withLock { marketReady = false; resetRangeCharts(); problem = "历史订阅超时，正在重建行情连接"; publish() }
+@@ -1883 +1990 @@ class TradovateBroker(
+-            withContext(NonCancellable) { retired = cancelPreloadCharts(socket, ids) }
++            withContext(NonCancellable) { retired = cancelExtraCharts(socket, ids) }
+@@ -1890 +1997 @@ class TradovateBroker(
+-     * Retires a background page's subscriptions and says whether the server confirmed it. What it did not confirm
++     * Retires subscriptions outside the time-bar watch and says whether the server confirmed it. What it did not confirm
+@@ -1893 +2000 @@ class TradovateBroker(
+-    private suspend fun cancelPreloadCharts(socket: TradovateSocket, ids: List<JsonPrimitive>): Boolean = chartCancelLock.withLock {
++    private suspend fun cancelExtraCharts(socket: TradovateSocket, ids: List<JsonPrimitive>): Boolean = chartCancelLock.withLock {
+@@ -2059,0 +2167,8 @@ class TradovateBroker(
++        val rangeStream = subscription?.let(rangeChannels::get)
++        if (rangeStream != null) {
++            if (marketReady && rangeStream.series in rangeTargets.value) {
++                rangeStream.accept(subscription, chart, now())
++                setRangeSnapshot(rangeStream.series, rangeStream.snapshot)
++            }
++            return
++        }
+diff --git a/tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateRangeStream.kt b/tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateRangeStream.kt
+new file mode 100644
+index 0000000..028fb6f
+--- /dev/null
++++ b/tradovate-broker/src/commonMain/kotlin/com/unitrading/tradovate/TradovateRangeStream.kt
+@@ -0,0 +1,154 @@
++package com.unitrading.tradovate
++
++import com.unitrading.broker.RangeCandle
++import com.unitrading.broker.RangeCandleBook
++import com.unitrading.broker.RangeChartIssue
++import com.unitrading.broker.RangeChartSnapshot
++import com.unitrading.broker.RangeSeries
++import com.unitrading.broker.checkedAdd
++import kotlinx.coroutines.Job
++import kotlinx.serialization.json.JsonArray
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.JsonPrimitive
++import kotlin.time.Instant
++
++internal const val RANGE_HISTORY_BARS = 2_000
++
++internal class TradovateRangeStream(val series: RangeSeries, requestedAt: Long) {
++    private data class Row(val stamp: Instant, val candle: RangeCandle, val hasId: Boolean)
++    private val book = RangeCandleBook(RANGE_HISTORY_BARS)
++    private val history = mutableListOf<Row>()
++    private val earlyLive = mutableListOf<Pair<List<Row>, Long>>()
++    private var bufferedLiveBars = 0
++    private var occurrence = 0L
++    var historicalId: String? = null
++        private set
++    var realtimeId: String? = null
++        private set
++    var cancelId: JsonPrimitive? = null
++        private set
++    var historyTimeout: Job? = null
++    var snapshot = RangeChartSnapshot(requestedAtMs = requestedAt)
++        private set
++
++    fun bind(response: JsonObject) {
++        historicalId = chartSubscriptionKey(response["historicalId"])
++        realtimeId = chartSubscriptionKey(response["realtimeId"])
++        cancelId = (response[if (realtimeId == null) "historicalId" else "realtimeId"] as? JsonPrimitive)
++            ?.takeIf { chartSubscriptionKey(it) != null }
++        snapshot = snapshot.copy(subscribed = realtimeId != null)
++        if (historicalId == null) historyFailed()
++        else if (realtimeId == null) reject(RangeChartIssue.REQUEST_FAILED)
++    }
++
++    fun accept(channel: String, packet: JsonObject, receivedAt: Long) {
++        val eoh = packet.bool("eoh") == true
++        val historical = when {
++            historicalId != realtimeId -> channel == historicalId
++            else -> eoh || packet.str("s") == "db" || snapshot.historyBars == null && packet.str("s") != "s"
++        }
++        val array = packet["bars"] as? JsonArray
++        val rows = array.orEmpty().mapNotNull { value -> (value as? JsonObject)?.let(::decode) }
++        if ("tks" in packet || "bars" in packet && (array == null || rows.size != array.size)) {
++            reject(RangeChartIssue.FORMAT_UNSUPPORTED)
++        } else if (rows.isNotEmpty()) {
++            if (historical && snapshot.historyBars == null) {
++                history.addAll(rows)
++                if (history.size > RANGE_HISTORY_BARS * 2) {
++                    // A response can arrive in pages out of order. Retain the most recent window.
++                    val latest = history.sortedBy { it.stamp }.takeLast(RANGE_HISTORY_BARS)
++                    history.clear()
++                    history.addAll(latest)
++                }
++            } else if (!historical) {
++                if (snapshot.historyBars == null && historicalId != null && snapshot.issue != RangeChartIssue.HISTORY_UNAVAILABLE) {
++                    earlyLive.add(rows to receivedAt)
++                    bufferedLiveBars += rows.size
++                    if (bufferedLiveBars > RANGE_HISTORY_BARS * 2) historyFailed()
++                } else applyLive(rows, receivedAt)
++            }
++        }
++        if (eoh && historical && snapshot.historyBars == null) finishHistory()
++    }
++
++    fun historyFailed() {
++        if (snapshot.historyBars != null) return
++        if (snapshot.issue == null) snapshot = snapshot.copy(issue = RangeChartIssue.HISTORY_UNAVAILABLE)
++        finishHistory()
++    }
++
++    private fun finishHistory() {
++        historyTimeout?.cancel()
++        val ordered = LinkedHashMap<String, RangeCandle>()
++        for (row in history.sortedBy { it.stamp }) {
++            val candle = if (row.hasId) row.candle else withOccurrence(row.candle)
++            ordered[candle.key] = candle
++        }
++        if (book.replace(ordered.values.toList())) {
++            // If history timed out, retain usable rows and distinguish a partial history from a complete response.
++            snapshot = snapshot.copy(candles = book.candles, historyBars = ordered.size)
++        } else reject(RangeChartIssue.INVALID_UPDATE)
++        history.clear()
++        earlyLive.forEach { (rows, receivedAt) -> applyLive(rows, receivedAt) }
++        earlyLive.clear()
++        bufferedLiveBars = 0
++    }
++
++    private fun applyLive(rows: List<Row>, receivedAt: Long) {
++        val before = book.candles
++        val updated = LinkedHashMap<String, RangeCandle>()
++        val latestMs = before.lastOrNull()?.timeMs
++        for (row in rows.sortedBy { it.stamp }) {
++            val incoming = row.candle
++            val candle = if (row.hasId) incoming else {
++                val possible = before.asReversed().asSequence()
++                    .takeWhile { it.timeMs >= incoming.timeMs }
++                    .filter { it.key.startsWith(incoming.key) && it.key !in updated }
++                val exact = possible.firstOrNull { incoming.copy(key = it.key) == it }
++                // In the timestamp-only form, an expanding candle with the same open is a
++                // snapshot of the last bar. Distinct rows in one packet always retain their slots.
++                val current = before.lastOrNull()?.takeIf {
++                    it.key.startsWith(incoming.key) && it.key !in updated && it.open == incoming.open &&
++                        incoming.high >= it.high && incoming.low <= it.low &&
++                        (it.volume == null || incoming.volume == null || incoming.volume >= it.volume)
++                }
++                val match = exact ?: current
++                if (match != null) incoming.copy(key = match.key) else withOccurrence(incoming)
++            }
++            if (latestMs != null && candle.timeMs < latestMs && before.none { it.key == candle.key }) {
++                reject(RangeChartIssue.INVALID_UPDATE)
++                continue
++            }
++            updated[candle.key] = candle
++        }
++        if (updated.isEmpty()) return
++        if (!book.update(updated.values.toList())) {
++            reject(RangeChartIssue.INVALID_UPDATE)
++            return
++        }
++        snapshot = snapshot.copy(candles = book.candles, liveUpdates = snapshot.liveUpdates + 1, lastLiveAtMs = receivedAt)
++    }
++
++    private fun withOccurrence(candle: RangeCandle) = candle.copy(key = candle.key + (++occurrence))
++
++    private fun reject(issue: RangeChartIssue) {
++        snapshot = snapshot.copy(issue = issue, rejectedPackets = snapshot.rejectedPackets + 1)
++    }
++
++    private fun decode(bar: JsonObject): Row? {
++        val rawTime = bar.str("timestamp") ?: return null
++        val stamp = runCatching { Instant.parse(rawTime) }.getOrNull()
++            ?: timestamp(rawTime)?.let { Instant.fromEpochMilliseconds(it) } ?: return null
++        val open = bar.priceValue("open") ?: return null
++        val high = bar.priceValue("high") ?: return null
++        val low = bar.priceValue("low") ?: return null
++        val close = bar.priceValue("close") ?: return null
++        if (high < maxOf(open, close) || low > minOf(open, close)) return null
++        val up = bar.long("upVolume")
++        val down = bar.long("downVolume")
++        val volume = if (up != null || down != null) runCatching { checkedAdd(up ?: 0, down ?: 0) }.getOrNull()?.takeIf { it >= 0 } else null
++        val wireId = listOf("startTickId", "barId", "id").firstNotNullOfOrNull { chartSubscriptionKey(bar[it]) }
++        val key = if (wireId != null) "id:$wireId" else "time:${stamp.epochSeconds}:${stamp.nanosecondsOfSecond}:"
++        return Row(stamp, RangeCandle(key, stamp.toEpochMilliseconds(), open, high, low, close, volume), wireId != null)
++    }
++}
+diff --git a/tradovate-broker/src/commonTest/kotlin/com/unitrading/tradovate/IncrementalChartTest.kt b/tradovate-broker/src/commonTest/kotlin/com/unitrading/tradovate/IncrementalChartTest.kt
+index 172b81e..65ba483 100644
+--- a/tradovate-broker/src/commonTest/kotlin/com/unitrading/tradovate/IncrementalChartTest.kt
++++ b/tradovate-broker/src/commonTest/kotlin/com/unitrading/tradovate/IncrementalChartTest.kt
+@@ -3,0 +4 @@ import com.unitrading.broker.Candle
++import com.unitrading.broker.RangeSeries
+@@ -115,0 +117,44 @@ class IncrementalChartTest {
++    @Test fun nativeRangeSubscriptionsSurviveTabFocusAndRemainIndependentOfTimeBars() = runTest {
++        for (shared in listOf(false, true)) {
++            val wire = Wire().apply {
++                sameId = shared
++                serverBars = listOf(CACHE_NOW - BAR_STEP, CACHE_NOW - BAR_STEP)
++            }
++            val broker = ready(wire)
++            val mes4 = RangeSeries("MESZ6", 4)
++            val mes8 = RangeSeries("MESZ6", 8)
++            val mcl = RangeSeries("MCLF7", 12)
++            broker.watch("MNQZ6", Timeframe.M5)
++            runCurrent()
++            broker.watchRangeCharts(linkedSetOf(mes4, mes8, mcl))
++            runCurrent()
++            val ids = listOf(mes4, mes8, mcl).associateWith { series ->
++                wire.liveSubscriptions.single { it.first == series.symbol && it.second == series.ticks.toLong() }.third
++            }
++            val history = broker.rangeCharts.value.getValue(mes4)
++            assertEquals(2, history.candles.size)
++            assertEquals(2, history.candles.map { it.key }.distinct().size)
++            assertEquals(1, history.candles.map { it.timeMs }.distinct().size)
++            val before = wire.charts.count { it["chartDescription"]?.jsonObject?.str("elementSizeUnit") == "Range" }
++            broker.watchRangeCharts(linkedSetOf(mcl, mes4, mes8))
++            for ((i, series) in ids.keys.withIndex()) {
++                wire.bars(ids.getValue(series), CACHE_NOW + i, "550${i}.00", source = "s")
++            }
++            runCurrent()
++            assertEquals(before, wire.charts.count { it["chartDescription"]?.jsonObject?.str("elementSizeUnit") == "Range" })
++            ids.keys.forEachIndexed { i, series ->
++                val snapshot = broker.rangeCharts.value.getValue(series)
++                assertEquals(1, snapshot.liveUpdates)
++                assertEquals(5_500_000_000L + i * 1_000_000L, snapshot.candles.last().close)
++            }
++            broker.watchRangeCharts(setOf(mes4, mcl))
++            runCurrent()
++            assertTrue(ids.getValue(mes8).toString() in wire.cancelled)
++            assertFalse(ids.getValue(mes4).toString() in wire.cancelled)
++            assertFalse(mes8 in broker.rangeCharts.value)
++            assertTrue(broker.history("MNQZ6", Timeframe.M5).isNotEmpty())
++            broker.disconnect()
++            runCurrent()
++        }
++    }
++
