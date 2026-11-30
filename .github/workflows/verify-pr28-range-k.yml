@@ -14,11 +14,13 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Verify and apply the PR28 Range K patch
+        id: patch
         shell: bash
         run: |
           set -euo pipefail
           git show HEAD:.pr28-range-k.patch > "$RUNNER_TEMP/pr28-range-k.patch"
-          git checkout --detach f46725ada42fe8066097ce6984a28cab69cdb3eb
+          git fetch --no-tags --depth=1 origin f46725ada42fe8066097ce6984a28cab69cdb3eb
+          git checkout --detach FETCH_HEAD
           git apply --check --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
           git apply --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
           test "$(git write-tree)" = "277f84348b6c2b476eee5af8457a55c396e34756"
@@ -48,7 +50,7 @@ jobs:
           --tests 'com.unitrading.ui.ChartWindowsUiTest.noMoreChartWindowsOpenThanTheBrokerCanKeepLive'
           --no-daemon
       - name: Test Tradovate and Rithmic chart subscriptions
-        if: success() || failure()
+        if: (success() || failure()) && steps.patch.outcome == 'success'
         run: ./gradlew :broker-api:desktopTest --tests com.unitrading.broker.RangeSeriesTest :tradovate-broker:desktopTest --tests com.unitrading.tradovate.IncrementalChartTest --tests com.unitrading.tradovate.RangeChartRequestTest :rithmic-broker:desktopTest --tests com.unitrading.rithmic.RithmicBrokerTest --tests com.unitrading.rithmic.RangeBarRequestTest --continue --no-daemon
       - name: Print failures
         if: failure()
@@ -72,11 +74,13 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Verify and apply the PR28 Range K patch
+        id: patch
         shell: bash
         run: |
           set -euo pipefail
           git show HEAD:.pr28-range-k.patch > "$RUNNER_TEMP/pr28-range-k.patch"
-          git checkout --detach f46725ada42fe8066097ce6984a28cab69cdb3eb
+          git fetch --no-tags --depth=1 origin f46725ada42fe8066097ce6984a28cab69cdb3eb
+          git checkout --detach FETCH_HEAD
           git apply --check --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
           git apply --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
           test "$(git write-tree)" = "277f84348b6c2b476eee5af8457a55c396e34756"
