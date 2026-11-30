@@ -17,7 +17,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp .pr28-range-k.patch "$RUNNER_TEMP/pr28-range-k.patch"
+          git show HEAD:.pr28-range-k.patch > "$RUNNER_TEMP/pr28-range-k.patch"
           git checkout --detach f46725ada42fe8066097ce6984a28cab69cdb3eb
           git apply --check --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
           git apply --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
@@ -75,7 +75,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp .pr28-range-k.patch "$RUNNER_TEMP/pr28-range-k.patch"
+          git show HEAD:.pr28-range-k.patch > "$RUNNER_TEMP/pr28-range-k.patch"
           git checkout --detach f46725ada42fe8066097ce6984a28cab69cdb3eb
           git apply --check --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
           git apply --cached --unidiff-zero "$RUNNER_TEMP/pr28-range-k.patch"
