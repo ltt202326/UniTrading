@@ -71,6 +71,22 @@ class AppearanceUiTest {
         }
     }
 
+    /** Exercises the real Android release UI with a local demo account and synthetic activation. */
+    @Test fun activatedDemoMainScreenOpens() {
+        check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
+        prepareSyntheticLicense()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitText("登录交易账户")
+            val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
+            scenario.onActivity { activity -> activity.setContent { TradingScreen(runtime) } }
+            awaitNode("拖动图表平移", description = true)
+            awaitText("图表")
+            awaitText("行情")
+            awaitText("账户")
+            awaitText("设置")
+        }
+    }
+
     @Test fun tabletUnifiedToolbarScreenshot() {
         check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
         val runtime = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).apply { paused.value = true }
