@@ -17,12 +17,14 @@ internal fun nearestThreeMaturities(rows: List<JsonObject>, productId: Long, now
     return active
 }
 
-/** Match one current continuous-chart price against the three dated last-trade prices. */
+/** Confirm a continuous-chart month using two distinct, recent price observations. */
 internal class ContinuousPriceMatcher {
     private data class Sample(val price: Long, val time: Long)
+    private data class Evidence(val symbol: String, val price: Long, val time: Long)
     private var chart: Sample? = null
     private val trades = mutableMapOf<String, Sample>()
     private var binding: String? = null
+    private var first: Evidence? = null
 
     fun chart(price: Long, time: Long) {
         if (binding == null && price > 0 && chart?.let { time < it.time } != true) chart = Sample(price, time)
@@ -35,7 +37,18 @@ internal class ContinuousPriceMatcher {
         binding?.let { return it.takeIf { name -> name in candidates } }
         val latest = chart?.takeIf { now - it.time in 0..15_000 } ?: return null
         if (candidates.isEmpty() || candidates.size > 3 || candidates.any { trades[it]?.let { value -> now - value.time in 0..15_000 } != true }) return null
+        // Quote and chart messages arrive separately. A last trade that is merely recent
+        // can still belong to a different price move, so limit the time skew as well.
         val result = candidates.filter { trades[it]?.price == latest.price }.singleOrNull() ?: return null
+        if (kotlin.math.abs(trades.getValue(result).time - latest.time) > 5_000) return null
+        val previous = first
+        if (previous == null || previous.symbol != result || now - previous.time !in 0..15_000) {
+            first = Evidence(result, latest.price, latest.time)
+            return null
+        }
+        // Re-processing the same snapshot or receiving duplicate chart events is not
+        // independent evidence. Wait for the continuous price to change and match again.
+        if (latest.time <= previous.time || latest.price == previous.price) return null
         binding = result
         return result
     }

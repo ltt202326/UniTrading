@@ -107,7 +107,9 @@ class TradovateBroker(
     private var continuousJob: Job? = null
     private val volumeCharts = mutableMapOf<String, DailyVolumeHistory>()
     private val continuousEvidence = ContinuousEvidence(candleCacheStore, "continuous-v1-${credentials.environment.wire}-${credentials.userId}")
-    private val dailyMatches = DailyContinuousMatches(candleCacheStore, "continuous-daily-v1-${credentials.environment.wire}-${credentials.userId}")
+    // Earlier one-sample bindings can be incorrect. Do not restore them under the
+    // stronger matching rule; a successful new match is retained as before.
+    private val dailyMatches = DailyContinuousMatches(candleCacheStore, "continuous-daily-v2-${credentials.environment.wire}-${credentials.userId}")
     private val dailyMatchesSaveLock = Mutex()
     private suspend fun saveDailyMatches() = dailyMatchesSaveLock.withLock {
         dailyMatches.save(lock.withLock { dailyMatches.snapshot() })
@@ -2089,8 +2091,8 @@ class TradovateBroker(
             continuousChartProgress[key] = now()
             incoming.maxOfOrNull(Candle::timeMs)?.let { newest -> continuousChartLiveBar[key] = maxOf(continuousChartLiveBar[key] ?: newest, newest) }
         }
-        // A recent newest bar may seed the one-shot search immediately when the chart loads.
-        if (usesContinuousPriceMatching(key.first) && continuousRoutes[key.first]?.spec?.tradeSymbol == null && incoming.size == chart.array("bars").size) {
+        // Historical bar closes are not live trade evidence, even when their bar timestamp is recent.
+        if (!historical && usesContinuousPriceMatching(key.first) && continuousRoutes[key.first]?.spec?.tradeSymbol == null && incoming.size == chart.array("bars").size) {
             incoming.maxByOrNull(Candle::timeMs)?.let { bar ->
                 val recentWindow = maxOf(120_000L, key.second.millis + 60_000L)
                 val newer = !historical || (key.first !in latestContinuousWasLive && bar.timeMs >= (latestContinuousBarTime[key.first] ?: 0L))

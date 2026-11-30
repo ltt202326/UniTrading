@@ -237,12 +237,32 @@ class ContinuousContractsTest {
         wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500.50,"high":5500.50,"low":5500.50,"close":5500.50}]}]}}]""")
         wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5500.50},"Bid":{"price":5500.50},"Offer":{"price":5500.75}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5499.50}}}]}}]""")
         runCurrent()
+        wire.clock += 1000
+        val next = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$next","open":5500.75,"high":5500.75,"low":5500.75,"close":5500.75}]}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$next","entries":{"Trade":{"price":5500.75},"Bid":{"price":5500.75},"Offer":{"price":5501.00}}},{"contractId":201,"timestamp":"$next","entries":{"Trade":{"price":5499.50}}}]}}]""")
+        runCurrent()
+    }
+
+    @Test fun oldSingleObservationMatchesAreNotRestored() = runTest {
+        val cache = MemoryCache()
+        val wire = Wire()
+        val old = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        old.load()
+        old.put("@MES", DailyContinuousMatch(400, 200, "MESZ6", timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
+        old.save(old.snapshot())
+        val broker = ready(wire, cache)
+        assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertTrue(wire.mappingRequests > 0, "Legacy one-observation matches need fresh evidence")
+        matchIndex(wire)
+        assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
+        assertNotNull(cache.values["continuous-daily-v2-demo-42"])
     }
 
     @Test fun sameDayCachedMatchRestoresWithoutRankingAndStillRequiresLiveQuotes() = runTest {
         val cache = MemoryCache()
         val wire = Wire()
-        val key = "continuous-daily-v1-demo-42"
+        val key = "continuous-daily-v2-demo-42"
         val saved = DailyContinuousMatches(cache, key)
         saved.load()
         saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
@@ -264,7 +284,7 @@ class ContinuousContractsTest {
     @Test fun transientMetadataFailureKeepsSavedMatchAndDoesNotRematch() = runTest {
         val cache = MemoryCache()
         val wire = Wire()
-        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v2-demo-42")
         saved.load()
         saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
             timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
@@ -289,7 +309,7 @@ class ContinuousContractsTest {
     @Test fun openAppKeepsMatchOverDayBoundaryAndNextLoginRematches() = runTest {
         val cache = MemoryCache()
         val wire = Wire().apply { clock = timestamp("2026-12-30T23:59:00Z")!! }
-        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v2-demo-42")
         saved.load()
         saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
             timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
@@ -318,7 +338,7 @@ class ContinuousContractsTest {
         val cache = MemoryCache()
         val open = timestamp("2026-12-27T23:00:00Z")!!
         val wire = Wire().apply { clock = open - 60_000 }
-        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v2-demo-42")
         saved.load()
         saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6",
             timestamp("2027-03-20T00:00:00Z")!!, wire.clock))
@@ -342,11 +362,7 @@ class ContinuousContractsTest {
         val wire = Wire()
         val broker = ready(wire)
         assertNull(broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
-        wire.clock += 1000
-        val at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
-        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500,"high":5501,"low":5499,"close":5500.50}]}]}}]""")
-        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5500.50},"Bid":{"price":5500.50},"Offer":{"price":5500.75}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5499.50}}}]}}]""")
-        runCurrent()
+        matchIndex(wire)
         assertEquals("MESZ6", broker.instruments.single { it.symbol == "@MES" }.executionSymbol)
         val session = broker.openSession("100")
         assertTrue(session.preview(request()).valid)
@@ -382,7 +398,7 @@ class ContinuousContractsTest {
         advanceTimeBy(8_000); runCurrent()
         assertEquals("MESZ6", first.instruments.single { it.symbol == "@MES" }.quoteSymbol)
         assertTrue(firstWire.mappingRequests > 0)
-        assertNotNull(cache.values["continuous-daily-v1-demo-42"])
+        assertNotNull(cache.values["continuous-daily-v2-demo-42"])
 
         val secondWire = Wire().apply { closedPriceFixture = true; clock = firstWire.clock }
         val second = ready(secondWire, cache)
@@ -412,7 +428,7 @@ class ContinuousContractsTest {
         val cache = MemoryCache()
         val open = timestamp("2026-12-27T23:00:00Z")!!
         val wire = Wire().apply { clock = open - 60_000 }
-        val saved = DailyContinuousMatches(cache, "continuous-daily-v1-demo-42")
+        val saved = DailyContinuousMatches(cache, "continuous-daily-v2-demo-42")
         saved.load()
         saved.put("@MES", DailyContinuousMatch(400, 200, "MESZ6", timestamp("2027-03-20T00:00:00Z")!!,
             wire.clock, liveConfirmed = false))
@@ -491,6 +507,12 @@ class ContinuousContractsTest {
         wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":12,"s":"db","bars":[{"timestamp":"$at","open":5500,"high":5501,"low":5499,"close":5499.50}]}]}}]""")
         wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5499.50},"Bid":{"price":5499.50},"Offer":{"price":5499.75}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5500.50},"Bid":{"price":5500.50},"Offer":{"price":5500.75}}}]}}]""")
         runCurrent()
+        assertNull(broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
+        wire.clock += 1000
+        at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500,"high":5501,"low":5499,"close":5500.75}]}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5499.50}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5500.75},"Bid":{"price":5500.75},"Offer":{"price":5501.00}}}]}}]""")
+        runCurrent()
         assertEquals("MCLH7", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
         val session = broker.openSession("100")
         val matched = OrderRequest("MCLH7", Side.BUY, OrderKind.MARKET, 100, sourceSymbol = "@MCL")
@@ -512,6 +534,12 @@ class ContinuousContractsTest {
         at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
         wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500,"high":5501,"low":5499,"close":5499.50}]}]}}]""")
         wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5499.50},"Bid":{"price":5499.50},"Offer":{"price":5499.75}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5500.50},"Bid":{"price":5500.50},"Offer":{"price":5500.75}}}]}}]""")
+        runCurrent()
+        assertNull(broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
+        wire.clock += 1000
+        at = kotlin.time.Instant.fromEpochMilliseconds(wire.clock).toString()
+        wire.delegate.market.queue.send("""a[{"e":"chart","d":{"charts":[{"id":13,"s":"s","bars":[{"timestamp":"$at","open":5500,"high":5501,"low":5499,"close":5499.25}]}]}}]""")
+        wire.delegate.market.queue.send("""a[{"e":"md","d":{"quotes":[{"contractId":200,"timestamp":"$at","entries":{"Trade":{"price":5499.25},"Bid":{"price":5499.25},"Offer":{"price":5499.50}}},{"contractId":201,"timestamp":"$at","entries":{"Trade":{"price":5500.50}}}]}}]""")
         runCurrent()
         assertEquals("MCLZ6", broker.instruments.single { it.symbol == "@MCL" }.executionSymbol)
         assertFalse(session.preview(matched).valid, "An old order must not target a different month after refresh")
