@@ -1489,7 +1489,7 @@ class RithmicBroker(
         val live = formingTrades[series]?.candle ?: return bars
         val at = now()
         if (live.timeMs > at || at - live.timeMs >= series.second.millis) return bars
-        val index = bars.binarySearchBy(live.timeMs, Candle::timeMs)
+        val index = bars.binarySearchBy(live.timeMs) { it.timeMs }
         val provider = if (index >= 0) bars[index] else null
         val merged = if (provider == null) live else provider.copy(
             high = maxOf(provider.high, live.high), low = minOf(provider.low, live.low), close = live.close)
