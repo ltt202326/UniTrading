@@ -142,6 +142,9 @@ class RithmicBroker(
     /** Series whose live bars are subscribed: one for each chart series being watched. */
     private val barSubscriptions = mutableSetOf<Pair<String, Timeframe>>()
     private val barSubscriptionContracts = mutableMapOf<Pair<String, Timeframe>, String>()
+    /** Intraday ticks update only a provisional forming candle; the cache remains broker-sourced. */
+    private data class FormingTradeBar(val candle: Candle, val lastTradeTime: Long)
+    private val formingTrades = mutableMapOf<Pair<String, Timeframe>, FormingTradeBar>()
     /** Preserve newer native updates when a historical reply arrives later. */
     private val nativeBarUpdates = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     private val nativeRefreshJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
@@ -666,6 +669,10 @@ class RithmicBroker(
                     flowWindow.trade(price, size, time, message.int(Rf.TRANSACTION_TYPE))
                     publishOrderFlow()
                 }
+                if (marketReady && !cacheResetting) {
+                    barSubscriptions.filter { executionSymbol(it.first) == symbol && !it.second.isDaily }
+                        .forEach { applyFormingTrade(it, price, time) }
+                }
             }
             Rt.ORDER_BOOK -> {
                 val symbol = message.str(Rf.SYMBOL)?.trim() ?: return@withLock
@@ -713,7 +720,7 @@ class RithmicBroker(
                     nativeBarUpdates[series] = mergeBars(nativeBarUpdates[series].orEmpty(), listOf(bar))
                     nativePushRevisions.getOrPut(series) { mutableMapOf() }[bar.timeMs] = ++nativePushRevision
                     lastNativePush[series] = bar.timeMs to now()
-                    history = history + (series to mergeBars(history[series].orEmpty(), listOf(bar)))
+                    history = history + (series to overlayFormingTrade(series, mergeBars(history[series].orEmpty(), listOf(bar))))
                     // Native broker snapshots take precedence over a historical request in flight.
                     commitNativeSnapshots(series)
                     regular.sourceChanged(series, history[series].orEmpty())
@@ -1457,6 +1464,7 @@ class RithmicBroker(
     /** Caller holds the broker lock. The next subscription must join its history again. */
     private fun invalidateChartStream(series: Pair<String, Timeframe>) {
         nativeRefreshJobs.remove(series)?.cancel()
+        formingTrades.remove(series)
         nativeBarUpdates.remove(series)
         lastNativePush.remove(series)
         nativePushRevisions.remove(series)
@@ -1466,7 +1474,7 @@ class RithmicBroker(
     }
 
     private fun resetChartStreams() {
-        (barSubscriptions + nativeBarUpdates.keys + nativeRefreshJobs.keys + joinedNativeHistory).toSet().forEach(::invalidateChartStream)
+        (barSubscriptions + formingTrades.keys + nativeBarUpdates.keys + nativeRefreshJobs.keys + joinedNativeHistory).toSet().forEach(::invalidateChartStream)
     }
 
     /** Only append native bars after the history replay has joined the old cache. */
@@ -1476,14 +1484,45 @@ class RithmicBroker(
         if (updates.isNotEmpty()) confirmedHistory[series] = mergeConfirmedBars(trustedHistory(series), updates)
     }
 
+    /** Merge live trades into the current bar without modifying the broker snapshot or its volume. */
+    private fun overlayFormingTrade(series: Pair<String, Timeframe>, bars: List<Candle>): List<Candle> {
+        val live = formingTrades[series]?.candle ?: return bars
+        val at = now()
+        if (live.timeMs > at || at - live.timeMs >= series.second.millis) return bars
+        val index = bars.binarySearchBy(live.timeMs, Candle::timeMs)
+        val provider = if (index >= 0) bars[index] else null
+        val merged = if (provider == null) live else provider.copy(
+            high = maxOf(provider.high, live.high), low = minOf(provider.low, live.low), close = live.close)
+        return mergeBars(bars, listOf(merged))
+    }
+
+    /** Main 1.8.4 behavior: update the forming bar from actual trades, never from bid/ask. */
+    private fun applyFormingTrade(series: Pair<String, Timeframe>, price: Long, time: Long) {
+        val start = barStart(time, series.second)
+        val bars = history[series].orEmpty()
+        if (bars.lastOrNull()?.timeMs?.let { it > start } == true) return
+        val previous = formingTrades[series]
+        if (previous != null && (start < previous.candle.timeMs || time < previous.lastTradeTime)) return
+        val trade = if (previous == null || previous.candle.timeMs != start)
+            Candle(start, price, price, price, price, null)
+        else previous.candle.copy(high = maxOf(previous.candle.high, price),
+            low = minOf(previous.candle.low, price), close = price)
+        formingTrades[series] = FormingTradeBar(trade, time)
+        val updated = overlayFormingTrade(series, bars)
+        if (updated != bars) {
+            history = history + (series to updated)
+            regular.sourceChanged(series, updated)
+            publish()
+        }
+    }
+
     private data class NativeRefreshRequest(val symbol: String, val execution: String, val plant: RithmicPlant,
         val generation: Long, val from: Long, val until: Long, val pushRevision: Long)
 
     /**
      * Some Rithmic systems publish time-bar events only after a bar closes. Independently
      * re-read a small recent range from the broker so completed native bars cannot freeze at
-     * the login snapshot. If the provider returns a forming bar, it is shown as received;
-     * an empty response must not manufacture a candle from quotes or trades.
+     * the login snapshot. Forming trades are display-only and never become cache checkpoints.
      */
     private suspend fun startNativeRefresh(series: Pair<String, Timeframe>) {
         val job = lock.withLock {
@@ -1519,14 +1558,18 @@ class RithmicBroker(
                             val revisions = nativePushRevisions[series].orEmpty()
                             val received = result.candles.filter { (revisions[it.timeMs] ?: 0L) <= request.pushRevision }
                             if (received.isEmpty()) return@withLock
-                            nativeBarUpdates[series] = mergeBars(nativeBarUpdates[series].orEmpty(), received)
+                            val oldNative = nativeBarUpdates[series].orEmpty()
+                            val newNative = mergeBars(oldNative, received)
+                            nativeBarUpdates[series] = newNative
+                            if (newNative != oldNative && series in joinedNativeHistory) {
+                                commitNativeSnapshots(series)
+                                scheduleCandleCacheSave(series)
+                            }
                             val before = history[series].orEmpty()
-                            val updated = mergeBars(before, received)
+                            val updated = overlayFormingTrade(series, mergeBars(before, received))
                             if (updated == before) return@withLock
                             history = history + (series to updated)
-                            commitNativeSnapshots(series)
                             regular.sourceChanged(series, updated)
-                            if (series in joinedNativeHistory) scheduleCandleCacheSave(series)
                             publish()
                         }
                     } catch (cancel: CancellationException) { throw cancel }
@@ -1604,7 +1647,7 @@ class RithmicBroker(
                         if (!historySessionIsCurrent(plant, generation) || executionSymbol(symbol) != execution) return@withLock
                         val base = if (joined) mergeBars(cached, page) else page
                         // Keep an unjoined old cache out, while later native updates win over replay.
-                        history = history + (series to mergeBars(base, nativeBarUpdates[series].orEmpty()))
+                        history = history + (series to overlayFormingTrade(series, mergeBars(base, nativeBarUpdates[series].orEmpty())))
                         regular.sourceChanged(series, history[series].orEmpty())
                         publish()
                     }
@@ -1630,7 +1673,7 @@ class RithmicBroker(
                     confirmHistory(series, verified)
                     joinedNativeHistory.add(series)
                     commitNativeSnapshots(series)
-                    history = history + (series to mergeBars(verified, nativeBarUpdates[series].orEmpty()))
+                    history = history + (series to overlayFormingTrade(series, mergeBars(verified, nativeBarUpdates[series].orEmpty())))
                     regular.sourceChanged(series, history[series].orEmpty())
                     publish()
                     true
@@ -1967,8 +2010,21 @@ class RithmicBroker(
         return Candle(time, o, h, l, c, bar.long(Rf.BAR_VOLUME)?.takeIf { it >= 0 })
     }
 
-    private fun mergeBars(previous: List<Candle>, incoming: List<Candle>): List<Candle> =
-        (previous + incoming).associateBy(Candle::timeMs).values.sortedBy(Candle::timeMs).takeLast(chartCacheBars)
+    private fun mergeBars(previous: List<Candle>, incoming: List<Candle>): List<Candle> {
+        // Live trades repeatedly replace the last bar. Avoid sorting the whole chart per tick.
+        val update = incoming.singleOrNull()
+        val last = previous.lastOrNull()
+        if (update != null && last != null && update.timeMs >= last.timeMs) {
+            if (update == last) return previous
+            val retained = previous.size - if (update.timeMs == last.timeMs) 1 else 0
+            val first = maxOf(0, retained + 1 - chartCacheBars)
+            return ArrayList<Candle>(retained - first + 1).apply {
+                for (index in first until retained) add(previous[index])
+                add(update)
+            }
+        }
+        return (previous + incoming).associateBy(Candle::timeMs).values.sortedBy(Candle::timeMs).takeLast(chartCacheBars)
+    }
 
     private fun mergeConfirmedBars(previous: List<Candle>, incoming: List<Candle>): List<Candle> =
         (previous + incoming).associateBy(Candle::timeMs).values.sortedBy(Candle::timeMs).takeLast(chartCacheCapacity)
@@ -2144,6 +2200,8 @@ class RithmicBroker(
         val message = when {
             unresolved -> "有交易指令尚待核对，已暂停发送后续指令。请同步账户或在 R | Trader 核对"
             pending -> "指令已受理，等待服务器订单/仓位更新"
+            watching?.let { series -> formingTrades[series]?.candle?.let { now() - it.timeMs in 0 until series.second.millis } } == true ->
+                "$problem · 当前K线逐笔更新，成交量以券商快照为准"
             else -> problem
         }
         mutableMarket.value = MarketSnapshot(quotes, now(), mutableMarket.value.revision + 1, connected, statusMessage = message,
