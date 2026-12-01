@@ -1668,6 +1668,76 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun brokerReplayRefreshesOneAndFiveMinuteChartsAfterLoginWithoutTimeBarPushes() = runTest {
+        val start = barStart(FAKE_TIME, Timeframe.M5)
+        var clock = start + 30_000L
+        fun row(at: Long, close: Long) = Candle(at, 550000, 551000, 549000, close, 40)
+        var minuteRows = listOf(row(start, 550100))
+        var fiveRows = listOf(row(start, 550100))
+        val server = FakeRithmicServer().apply {
+            frontMonthAlias = true
+            replayOverride = { request -> when (request.int(Rf.BAR_PERIOD)) {
+                1 -> minuteRows
+                5 -> fiveRows
+                else -> null
+            } }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock }, chartCacheBars = 20)
+        broker.connect(); broker.searchInstruments("MES")
+        val minute = "@MES" to Timeframe.M1
+        val five = "@MES" to Timeframe.M5
+        broker.watchAll(listOf(minute, five)); runCurrent()
+        assertEquals(start, broker.history(minute.first, minute.second).last().timeMs)
+        assertEquals(start, broker.history(five.first, five.second).last().timeMs)
+        assertTrue(broker.market.value.quotes["MESZ6"] != null)
+
+        // Seven minutes pass without any native push. The provider history advances directly.
+        clock += 7 * 60_000L
+        minuteRows = (0..7).map { row(start + it * 60_000L, 550100L + it * 25L) }
+        fiveRows = listOf(row(start, 550200), row(start + Timeframe.M5.millis, 550300))
+        advanceTimeBy(10_100); runCurrent()
+        assertEquals(start + 7 * 60_000L, broker.history(minute.first, minute.second).last().timeMs)
+        assertEquals(550275L, broker.history(minute.first, minute.second).last().close)
+        assertEquals(start + Timeframe.M5.millis, broker.history(five.first, five.second).last().timeMs)
+        assertEquals(550300L, broker.history(five.first, five.second).last().close)
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun brokerReplayDoesNotInventCurrentBarWhenProviderReturnsOnlyOldBars() = runTest {
+        val frame = Timeframe.M1
+        val start = barStart(FAKE_TIME, frame)
+        var clock = start + 20_000L
+        val old = Candle(start - frame.millis, 550000, 550100, 549900, 550000, 10)
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 1) listOf(old) else null }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock }, chartCacheBars = 10)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        clock += 5 * frame.millis
+        advanceTimeBy(6_100); runCurrent()
+        assertEquals(listOf(old), broker.history("MESZ6", frame))
+        broker.disconnect(); runCurrent()
+    }
+
+    @Test fun nativePushDuringReplayIsNotReplacedByAnOlderBrokerSnapshot() = runTest {
+        val frame = Timeframe.M15
+        val start = barStart(FAKE_TIME, frame)
+        val server = FakeRithmicServer()
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { FAKE_TIME }, chartCacheBars = 10)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        val before = server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size
+        server.silentTimeReplay = { it.int(Rf.BAR_PERIOD) == 15 }
+        server.replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 15)
+            listOf(Candle(start, 550000, 550100, 549900, 550000, 10)) else null }
+        advanceTimeBy(3_100); runCurrent()
+        assertTrue(server.requests(Rt.REQUEST_TIME_BAR_REPLAY).size > before)
+        server.pushNativeBar("MESZ6", frame, start, high = 5520.0, close = 5504.0)
+        runCurrent()
+        server.silentTimeReplay = null; server.finishHeldReplays(); runCurrent()
+        assertEquals(552000L, broker.history("MESZ6", frame).single { it.timeMs == start }.high)
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun nativeRangeReplaysOnlyTheGapAndBridgesMoreThanTwoThousandBars() = runTest {
         val series = RangeSeries("MESZ6", 4)
         val nowSeconds = (FAKE_TIME / 1_000).toInt()

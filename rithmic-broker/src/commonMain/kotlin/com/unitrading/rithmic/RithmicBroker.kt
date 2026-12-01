@@ -19,6 +19,10 @@ const val RITHMIC_CHART_BARS = 2500
 private const val RITHMIC_FIRST_PAGE_BARS = 320
 /** Load the latest 2,000 completed bars before extending into older history. */
 private const val RITHMIC_RECENT_BARS = 2_000
+/** Poll the broker's own recent bars when native time-bar notifications are sparse. */
+private const val NATIVE_REFRESH_FOREGROUND_MS = 3_000L
+private const val NATIVE_REFRESH_BACKGROUND_MS = 10_000L
+private const val NATIVE_REFRESH_MAX_BARS = 320L
 private const val QUOTE_FRESH_MS = 15_000L
 /** Upper bound for the list loaded at login; anything beyond it stays reachable through search. */
 private const val PRODUCT_LIST_LIMIT = 200
@@ -140,6 +144,10 @@ class RithmicBroker(
     private val barSubscriptionContracts = mutableMapOf<Pair<String, Timeframe>, String>()
     /** Preserve newer native updates when a historical reply arrives later. */
     private val nativeBarUpdates = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
+    private val nativeRefreshJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
+    private var nativePushRevision = 0L
+    private val lastNativePushAt = mutableMapOf<Pair<String, Timeframe>, Long>()
+    private val nativePushRevisions = mutableMapOf<Pair<String, Timeframe>, MutableMap<Long, Long>>()
     /** Do not checkpoint a live tail across an unresolved gap to an older disk cache. */
     private val joinedNativeHistory = mutableSetOf<Pair<String, Timeframe>>()
     private val rangeTargets = MutableStateFlow(emptySet<RangeSeries>())
@@ -703,6 +711,8 @@ class RithmicBroker(
                 for (series in candidates) {
                     val bar = candleFrom(message, spec, series.second) ?: continue
                     nativeBarUpdates[series] = mergeBars(nativeBarUpdates[series].orEmpty(), listOf(bar))
+                    nativePushRevisions.getOrPut(series) { mutableMapOf() }[bar.timeMs] = ++nativePushRevision
+                    lastNativePushAt[series] = now()
                     history = history + (series to mergeBars(history[series].orEmpty(), listOf(bar)))
                     // Native broker snapshots take precedence over a historical request in flight.
                     commitNativeSnapshots(series)
@@ -1160,7 +1170,7 @@ class RithmicBroker(
         val (jobs, ranges) = lock.withLock {
             cacheResetting = true
             marketGeneration++
-            val allJobs = watchJobs.values.toList() +
+            val allJobs = watchJobs.values.toList() + nativeRefreshJobs.values.toList() +
                 preloadRunning.values.toList() + cacheSaveJobs.values.toList() + listOfNotNull(preloadJob)
             allJobs.forEach { it.cancel() }
             resetChartStreams()
@@ -1446,14 +1456,17 @@ class RithmicBroker(
 
     /** Caller holds the broker lock. The next subscription must join its history again. */
     private fun invalidateChartStream(series: Pair<String, Timeframe>) {
+        nativeRefreshJobs.remove(series)?.cancel()
         nativeBarUpdates.remove(series)
+        lastNativePushAt.remove(series)
+        nativePushRevisions.remove(series)
         joinedNativeHistory.remove(series)
         if (series in history) history = history + (series to trustedHistory(series).takeLast(chartCacheBars))
         regular.sourceChanged(series, emptyList(), allowForming = false)
     }
 
     private fun resetChartStreams() {
-        (barSubscriptions + nativeBarUpdates.keys + joinedNativeHistory).toSet().forEach(::invalidateChartStream)
+        (barSubscriptions + nativeBarUpdates.keys + nativeRefreshJobs.keys + joinedNativeHistory).toSet().forEach(::invalidateChartStream)
     }
 
     /** Only append native bars after the history replay has joined the old cache. */
@@ -1461,6 +1474,63 @@ class RithmicBroker(
         if (series !in joinedNativeHistory) return
         val updates = nativeBarUpdates[series].orEmpty()
         if (updates.isNotEmpty()) confirmedHistory[series] = mergeConfirmedBars(trustedHistory(series), updates)
+    }
+
+    private data class NativeRefreshRequest(val symbol: String, val execution: String, val plant: RithmicPlant,
+        val generation: Long, val from: Long, val until: Long, val pushRevision: Long)
+
+    /**
+     * Some Rithmic systems publish time-bar events only after a bar closes. Independently
+     * re-read a small recent range from the broker so completed native bars cannot freeze at
+     * the login snapshot. If the provider returns a forming bar, it is shown as received;
+     * an empty response must not manufacture a candle from quotes or trades.
+     */
+    private suspend fun startNativeRefresh(series: Pair<String, Timeframe>) {
+        val job = lock.withLock {
+            if (nativeRefreshJobs[series]?.isActive == true) return@withLock null
+            scope.launch(HistoryRequestContext { historyPriority(series, false) }, start = CoroutineStart.LAZY) {
+                while (isActive && !stopped) {
+                    delay(if (watching == series) NATIVE_REFRESH_FOREGROUND_MS else NATIVE_REFRESH_BACKGROUND_MS)
+                    val request = lock.withLock {
+                        if (!marketReady || cacheResetting || series !in watched || series !in barSubscriptions) return@withLock null
+                        val execution = executionSymbol(series.first) ?: return@withLock null
+                        val plant = historyPlant ?: return@withLock null
+                        val at = now()
+                        if (lastNativePushAt[series]?.let { at - it in 0 until 2 * NATIVE_REFRESH_FOREGROUND_MS } == true) return@withLock null
+                        val span = series.second.millis.coerceAtMost(Long.MAX_VALUE / NATIVE_REFRESH_MAX_BARS)
+                        val earliest = (at - span * NATIVE_REFRESH_MAX_BARS).coerceAtLeast(0L)
+                        val recent = (at - span * 2).coerceAtLeast(0L)
+                        val last = history[series]?.lastOrNull()?.timeMs ?: recent
+                        val from = maxOf(earliest, minOf(last, recent))
+                        if (from >= at) return@withLock null
+                        val source = if (series in singleContractSeries) execution else series.first
+                        NativeRefreshRequest(source, execution, plant, marketGeneration, from, at, nativePushRevision)
+                    } ?: continue
+                    try {
+                        val result = historicalRange(request.symbol, series.second, request.from, request.until)
+                        lock.withLock {
+                            if (!historySessionIsCurrent(request.plant, request.generation) || series !in watched ||
+                                series !in barSubscriptions || executionSymbol(series.first) != request.execution) return@withLock
+                            // A live native event received after this read started wins for its timestamp.
+                            val revisions = nativePushRevisions[series].orEmpty()
+                            val received = result.candles.filter { (revisions[it.timeMs] ?: 0L) <= request.pushRevision }
+                            if (received.isEmpty()) return@withLock
+                            nativeBarUpdates[series] = mergeBars(nativeBarUpdates[series].orEmpty(), received)
+                            val before = history[series].orEmpty()
+                            val updated = mergeBars(before, received)
+                            if (updated == before) return@withLock
+                            history = history + (series to updated)
+                            commitNativeSnapshots(series)
+                            regular.sourceChanged(series, updated)
+                            if (series in joinedNativeHistory) scheduleCandleCacheSave(series)
+                            publish()
+                        }
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { /* Retain the broker's last snapshot and retry on the next interval. */ }
+                }
+            }.also { nativeRefreshJobs[series] = it }
+        }
+        job?.start()
     }
 
     /** Ends the live bars of a series no window shows any more. */
@@ -1518,6 +1588,7 @@ class RithmicBroker(
                     if (lock.withLock { barSubscriptionContracts[series]?.let { it != execution } == true })
                         withContext(NonCancellable) { dropBarSubscription(plant, series) }
                     withContext(NonCancellable) { addBarSubscription(plant, series, spec) }
+                    startNativeRefresh(series)
                     subscribed = true
                     val generation = lock.withLock { marketGeneration }
                     ChartLoad(cached, execution, route, spec, plant, generation)

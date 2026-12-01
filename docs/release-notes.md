@@ -2,7 +2,7 @@
 
 ## 简体中文
 
-- Rithmic 图表直接采用券商的历史和实时 K 线，不再用逐笔成交重建或等待倒计时后才缓存；实时推送优先于较晚返回的历史数据。旧版 Rithmic K 线缓存不会自动复用。RTH 常规时段仍按既有时段模板合成。
+- Rithmic 图表直接采用券商的历史和实时 K 线，并在推送稀疏时定期补取近期券商 K 线；不再用逐笔成交重建或等待倒计时后才缓存；实时推送优先于较晚返回的历史数据。旧版 Rithmic K 线缓存不会自动复用。RTH 常规时段仍按既有时段模板合成。
 
 - 清理当前 Tradovate 或 Rithmic 数据源的 K 线缓存时，同步清空该数据源同品种所有已打开图表的各周期、交易时段和 Range 历史，再从券商重新加载；不影响另一数据源，旧连接和未完成请求不会把已清理的内容写回。
 - 桌面缓存设置调整为 10,000 至 100,000 根，自动加载最多 10,000 根，向左拖动可请求更早历史；手机和平板缓存数量设置保持不变。
@@ -18,7 +18,7 @@
 
 ## English
 
-- Use Rithmic historical and live native candles directly instead of rebuilding bars from trades or waiting for the countdown before caching. Live snapshots take precedence over late history; old Rithmic candle caches are not reused. The existing RTH session template continues to aggregate its source bars.
+- Use Rithmic historical and live native candles directly, with periodic broker-history refreshes when native pushes are sparse, instead of rebuilding bars from trades or waiting for the countdown before caching. Live snapshots take precedence over late history; old Rithmic candle caches are not reused. The existing RTH session template continues to aggregate its source bars.
 
 - Clear the current Tradovate or Rithmic provider's disk cache and open chart history across intervals, sessions and Range charts, without clearing the other provider. Fence late writes from old connections and requests.
 - Set desktop chart retention from 10,000 to 100,000 candles, automatically load up to 10,000, and request older history when panning left. Phone and tablet cache limits remain unchanged.
