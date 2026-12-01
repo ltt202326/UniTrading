@@ -1688,6 +1688,8 @@ class RithmicBrokerTest {
         clock = next + 1_000L
         rows = listOf(completed, Candle(next, 550300, 550400, 550200, 550300, 20))
         server.pushTrade("MESZ6", 5503.0, clock)
+        // A delayed native push can still be an old snapshot of the previous bar.
+        server.pushNativeBar("MESZ6", frame, start, high = 5510.0)
         server.pushNativeBar("MESZ6", frame, next, open = 5503.0, high = 5504.0, low = 5502.0, close = 5503.0)
         runCurrent(); advanceTimeBy(3_100); runCurrent()
         assertEquals(completed, broker.history("MESZ6", frame).single { it.timeMs == start },

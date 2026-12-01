@@ -719,7 +719,6 @@ class RithmicBroker(
                 val spec = specs[symbol] ?: return@withLock
                 for (series in candidates) {
                     val bar = candleFrom(message, spec, series.second) ?: continue
-                    if (bar.timeMs <= now() - series.second.millis) pendingNativeCloses[series]?.remove(bar.timeMs)
                     nativeBarUpdates[series] = mergeBars(nativeBarUpdates[series].orEmpty(), listOf(bar))
                     nativePushRevisions.getOrPut(series) { mutableMapOf() }[bar.timeMs] = ++nativePushRevision
                     lastNativePush[series] = bar.timeMs to now()
