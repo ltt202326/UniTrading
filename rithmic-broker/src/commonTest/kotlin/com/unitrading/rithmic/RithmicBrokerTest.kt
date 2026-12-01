@@ -1703,6 +1703,27 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun staleNativePushDoesNotBlockRecentBrokerHistoryRefresh() = runTest {
+        val frame = Timeframe.M1
+        val start = barStart(FAKE_TIME, frame)
+        var clock = start + 30_000L
+        var rows = listOf(Candle(start, 550000, 550100, 549900, 550000, 10))
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 1) rows else null }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock }, chartCacheBars = 10)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        clock += 3 * frame.millis
+        rows = listOf(Candle(start, 550000, 550100, 549900, 550000, 10),
+            Candle(start + 3 * frame.millis, 550000, 551000, 549900, 550200, 20))
+        // A server may continue sending an older candle: it is not evidence of a current bar.
+        server.pushNativeBar("MESZ6", frame, start)
+        runCurrent(); advanceTimeBy(3_100); runCurrent()
+        assertEquals(start + 3 * frame.millis, broker.history("MESZ6", frame).last().timeMs)
+        assertEquals(550200L, broker.history("MESZ6", frame).last().close)
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun brokerReplayDoesNotInventCurrentBarWhenProviderReturnsOnlyOldBars() = runTest {
         val frame = Timeframe.M1
         val start = barStart(FAKE_TIME, frame)

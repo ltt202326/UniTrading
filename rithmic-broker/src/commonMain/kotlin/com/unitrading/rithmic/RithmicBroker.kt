@@ -146,7 +146,7 @@ class RithmicBroker(
     private val nativeBarUpdates = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     private val nativeRefreshJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
     private var nativePushRevision = 0L
-    private val lastNativePushAt = mutableMapOf<Pair<String, Timeframe>, Long>()
+    private val lastNativePush = mutableMapOf<Pair<String, Timeframe>, Pair<Long, Long>>()
     private val nativePushRevisions = mutableMapOf<Pair<String, Timeframe>, MutableMap<Long, Long>>()
     /** Do not checkpoint a live tail across an unresolved gap to an older disk cache. */
     private val joinedNativeHistory = mutableSetOf<Pair<String, Timeframe>>()
@@ -712,7 +712,7 @@ class RithmicBroker(
                     val bar = candleFrom(message, spec, series.second) ?: continue
                     nativeBarUpdates[series] = mergeBars(nativeBarUpdates[series].orEmpty(), listOf(bar))
                     nativePushRevisions.getOrPut(series) { mutableMapOf() }[bar.timeMs] = ++nativePushRevision
-                    lastNativePushAt[series] = now()
+                    lastNativePush[series] = bar.timeMs to now()
                     history = history + (series to mergeBars(history[series].orEmpty(), listOf(bar)))
                     // Native broker snapshots take precedence over a historical request in flight.
                     commitNativeSnapshots(series)
@@ -1458,7 +1458,7 @@ class RithmicBroker(
     private fun invalidateChartStream(series: Pair<String, Timeframe>) {
         nativeRefreshJobs.remove(series)?.cancel()
         nativeBarUpdates.remove(series)
-        lastNativePushAt.remove(series)
+        lastNativePush.remove(series)
         nativePushRevisions.remove(series)
         joinedNativeHistory.remove(series)
         if (series in history) history = history + (series to trustedHistory(series).takeLast(chartCacheBars))
@@ -1496,7 +1496,11 @@ class RithmicBroker(
                         val execution = executionSymbol(series.first) ?: return@withLock null
                         val plant = historyPlant ?: return@withLock null
                         val at = now()
-                        if (lastNativePushAt[series]?.let { at - it in 0 until 2 * NATIVE_REFRESH_FOREGROUND_MS } == true) return@withLock null
+                        val freshCurrentPush = lastNativePush[series]?.let { (barTime, receivedAt) ->
+                            at - receivedAt in 0 until 2 * NATIVE_REFRESH_FOREGROUND_MS &&
+                                (series.second.isDaily || barTime >= barStart(at, series.second))
+                        } == true
+                        if (freshCurrentPush) return@withLock null
                         val span = series.second.millis.coerceAtMost(Long.MAX_VALUE / NATIVE_REFRESH_MAX_BARS)
                         val earliest = (at - span * NATIVE_REFRESH_MAX_BARS).coerceAtLeast(0L)
                         val recent = (at - span * 2).coerceAtLeast(0L)
