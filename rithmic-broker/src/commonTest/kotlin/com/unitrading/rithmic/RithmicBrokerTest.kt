@@ -1671,6 +1671,30 @@ class RithmicBrokerTest {
         broker.disconnect(); runCurrent()
     }
 
+    @Test fun freshCurrentNativePushDoesNotPreventReconcilingPreviousTradeBar() = runTest {
+        val frame = Timeframe.M5
+        val start = barStart(FAKE_TIME, frame)
+        var clock = start + 10_000L
+        val initial = Candle(start, 550000, 551000, 549000, 550100, 500)
+        var rows = listOf(initial)
+        val server = FakeRithmicServer().apply {
+            replayOverride = { request -> if (request.int(Rf.BAR_PERIOD) == 5) rows else null }
+        }
+        val broker = RithmicBroker(credentials(), server, backgroundScope, { clock }, chartCacheBars = 20)
+        broker.connect(); broker.watch("MESZ6", frame); runCurrent()
+        server.pushTrade("MESZ6", 5520.0, clock); runCurrent()
+        val completed = Candle(start, 550000, 552500, 548500, 550400, 1_000)
+        val next = start + frame.millis
+        clock = next + 1_000L
+        rows = listOf(completed, Candle(next, 550300, 550400, 550200, 550300, 20))
+        server.pushTrade("MESZ6", 5503.0, clock)
+        server.pushNativeBar("MESZ6", frame, next, open = 5503.0, high = 5504.0, low = 5502.0, close = 5503.0)
+        runCurrent(); advanceTimeBy(3_100); runCurrent()
+        assertEquals(completed, broker.history("MESZ6", frame).single { it.timeMs == start },
+            "a fresh current-bar push must not leave the preceding provisional bar uncorrected")
+        broker.disconnect(); runCurrent()
+    }
+
     @Test fun continuousChartUsesDatedContractNativeBars() = runTest {
         val server = FakeRithmicServer()
         val broker = verifiedCharts(server, listOf("@MES" to Timeframe.M5))

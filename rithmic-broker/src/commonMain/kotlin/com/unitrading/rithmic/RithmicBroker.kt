@@ -145,6 +145,8 @@ class RithmicBroker(
     /** Intraday ticks update only a provisional forming candle; the cache remains broker-sourced. */
     private data class FormingTradeBar(val candle: Candle, val lastTradeTime: Long)
     private val formingTrades = mutableMapOf<Pair<String, Timeframe>, FormingTradeBar>()
+    /** Trade-updated closed bars must be replaced with a later broker snapshot. */
+    private val pendingNativeCloses = mutableMapOf<Pair<String, Timeframe>, MutableSet<Long>>()
     /** Preserve newer native updates when a historical reply arrives later. */
     private val nativeBarUpdates = mutableMapOf<Pair<String, Timeframe>, List<Candle>>()
     private val nativeRefreshJobs = mutableMapOf<Pair<String, Timeframe>, Job>()
@@ -717,6 +719,7 @@ class RithmicBroker(
                 val spec = specs[symbol] ?: return@withLock
                 for (series in candidates) {
                     val bar = candleFrom(message, spec, series.second) ?: continue
+                    if (bar.timeMs <= now() - series.second.millis) pendingNativeCloses[series]?.remove(bar.timeMs)
                     nativeBarUpdates[series] = mergeBars(nativeBarUpdates[series].orEmpty(), listOf(bar))
                     nativePushRevisions.getOrPut(series) { mutableMapOf() }[bar.timeMs] = ++nativePushRevision
                     lastNativePush[series] = bar.timeMs to now()
@@ -1465,6 +1468,7 @@ class RithmicBroker(
     private fun invalidateChartStream(series: Pair<String, Timeframe>) {
         nativeRefreshJobs.remove(series)?.cancel()
         formingTrades.remove(series)
+        pendingNativeCloses.remove(series)
         nativeBarUpdates.remove(series)
         lastNativePush.remove(series)
         nativePushRevisions.remove(series)
@@ -1474,7 +1478,7 @@ class RithmicBroker(
     }
 
     private fun resetChartStreams() {
-        (barSubscriptions + formingTrades.keys + nativeBarUpdates.keys + nativeRefreshJobs.keys + joinedNativeHistory).toSet().forEach(::invalidateChartStream)
+        (barSubscriptions + formingTrades.keys + pendingNativeCloses.keys + nativeBarUpdates.keys + nativeRefreshJobs.keys + joinedNativeHistory).toSet().forEach(::invalidateChartStream)
     }
 
     /** Only append native bars after the history replay has joined the old cache. */
@@ -1503,6 +1507,8 @@ class RithmicBroker(
         if (bars.lastOrNull()?.timeMs?.let { it > start } == true) return
         val previous = formingTrades[series]
         if (previous != null && (start < previous.candle.timeMs || time < previous.lastTradeTime)) return
+        if (previous != null && start > previous.candle.timeMs)
+            pendingNativeCloses.getOrPut(series) { mutableSetOf() }.add(previous.candle.timeMs)
         val trade = if (previous == null || previous.candle.timeMs != start)
             Candle(start, price, price, price, price, null)
         else previous.candle.copy(high = maxOf(previous.candle.high, price),
@@ -1539,11 +1545,13 @@ class RithmicBroker(
                             at - receivedAt in 0 until 2 * NATIVE_REFRESH_FOREGROUND_MS &&
                                 (series.second.isDaily || barTime >= barStart(at, series.second))
                         } == true
-                        if (freshCurrentPush) return@withLock null
                         val span = series.second.millis.coerceAtMost(Long.MAX_VALUE / NATIVE_REFRESH_MAX_BARS)
                         val earliest = (at - span * NATIVE_REFRESH_MAX_BARS).coerceAtLeast(0L)
+                        val pending = pendingNativeCloses[series]
+                        pending?.removeAll { it < earliest }
+                        if (freshCurrentPush && pending.isNullOrEmpty()) return@withLock null
                         val recent = (at - span * 2).coerceAtLeast(0L)
-                        val last = history[series]?.lastOrNull()?.timeMs ?: recent
+                        val last = minOf(history[series]?.lastOrNull()?.timeMs ?: recent, pending?.minOrNull() ?: recent)
                         val from = maxOf(earliest, minOf(last, recent))
                         if (from >= at) return@withLock null
                         val source = if (series in singleContractSeries) execution else series.first
@@ -1558,6 +1566,8 @@ class RithmicBroker(
                             val revisions = nativePushRevisions[series].orEmpty()
                             val received = result.candles.filter { (revisions[it.timeMs] ?: 0L) <= request.pushRevision }
                             if (received.isEmpty()) return@withLock
+                            val closedThrough = now() - series.second.millis
+                            received.filter { it.timeMs <= closedThrough }.forEach { pendingNativeCloses[series]?.remove(it.timeMs) }
                             val oldNative = nativeBarUpdates[series].orEmpty()
                             val newNative = mergeBars(oldNative, received)
                             nativeBarUpdates[series] = newNative
