@@ -64,8 +64,17 @@ try:
                        "the activation field", 30)
     tap(field)
     adb("shell", "input", "text", key)
-    submit = wait_until(lambda items: labeled(items, "验证并进入"), "the activation submit button", 25)
-    tap(submit)
+    if "mInputShown=true" in adb("shell", "dumpsys", "input_method", check=False):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    try:
+        submit = wait_until(lambda items: labeled(items, "验证并进入"), "the activation submit button", 8)
+    except RuntimeError:
+        # A focused single-line password field also submits through its Done action.
+        adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+    else:
+        if submit.get("enabled") == "false":
+            raise RuntimeError("The activation submit button remained disabled after typing")
+        tap(submit)
     wait_until(lambda items: labeled(items, "登录交易账户"), "the account login page after activation", 120)
     time.sleep(3)
     if not adb("shell", "pidof", PACKAGE) or not labeled(nodes(), "登录交易账户"):
