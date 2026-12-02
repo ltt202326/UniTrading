@@ -28,13 +28,24 @@ jobs:
           set -euo pipefail
           test -n "$UNITRADING_LICENSE_KEY"
           sudo chown "$(id -un)" /dev/kvm
-          printf 'no\n' | avdmanager create avd --force --name releaseTest --package 'system-images;android-36;google_apis;x86_64'
           emulator="$ANDROID_HOME/emulator/emulator"
           test -x "$emulator"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --force --name UniTradingSmoke --path "$ANDROID_AVD_HOME/UniTradingSmoke.avd" \
+            --package 'system-images;android-36;google_apis;x86_64' <<< 'no'
+          if ! "$emulator" -list-avds | grep -Fx UniTradingSmoke; then
+            avdmanager list avd
+            find "$ANDROID_AVD_HOME" -maxdepth 2 -type f
+            echo '::error::The emulator cannot find the Android virtual device'
+            exit 1
+          fi
           export ANDROID_SERIAL=emulator-5554
           adb start-server
           "$emulator" -accel-check
-          env -u UNITRADING_LICENSE_KEY "$emulator" -avd releaseTest -port 5554 -no-window -gpu swiftshader_indirect \
+          env -u UNITRADING_LICENSE_KEY "$emulator" -avd UniTradingSmoke -port 5554 -no-window -gpu swiftshader_indirect \
             -no-snapshot -noaudio -no-boot-anim -camera-back none >"$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
