@@ -33,10 +33,28 @@ jobs:
           test -n "$UNITRADING_LICENSE_KEY"
           sudo chown "$(id -un)" /dev/kvm
           printf 'no\n' | avdmanager create avd --force --name releaseTest --package 'system-images;android-36;google_apis;x86_64'
-          emulator -avd releaseTest -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -accel on >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          export ANDROID_SERIAL=emulator-5554
+          adb start-server
+          emulator -accel-check
+          env -u UNITRADING_LICENSE_KEY emulator -avd releaseTest -port 5554 -no-window -gpu swiftshader_indirect \
+            -no-snapshot -noaudio -no-boot-anim -camera-back none >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          timeout 300 adb wait-for-device
-          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          booted=0
+          for ((elapsed=0; elapsed<300; elapsed+=3)); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
+              booted=1
+              break
+            fi
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then break; fi
+            sleep 3
+          done
+          if [ "$booted" != 1 ]; then
+            cat "$RUNNER_TEMP/emulator.log"
+            echo '::error::Android emulator did not boot'
+            exit 1
+          fi
+          echo 'ANDROID_EMULATOR_READY'
           adb shell input keyevent 82
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
@@ -54,7 +72,7 @@ jobs:
             python3 scripts/android-activation-smoke.py "$signed"
           done
   ios:
-    if: github.repository == 'ltt202326/UniTrading'
+    if: github.repository == 'ltt202326/UniTrading' && !startsWith(github.event.head_commit.message, 'Retry Android emulator')
     runs-on: macos-latest
     timeout-minutes: 55
     steps:
