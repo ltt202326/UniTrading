@@ -21,10 +21,6 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2' 'emulator' 'system-images;android-36;google_apis;x86_64'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
-      - name: Build both release flavors for the emulator
-        run: |
-          python3 scripts/check-release-versions.py
-          ./gradlew :androidApp:assembleStandardRelease :androidApp:assembleGeckoRelease -PgeckoAbi=x86_64 --no-daemon
       - name: Cold launch and enter the activation code on Android
         env:
           UNITRADING_LICENSE_KEY: ${{ secrets.UNITRADING_V185_SMOKE_LICENSE }}
@@ -33,10 +29,12 @@ jobs:
           test -n "$UNITRADING_LICENSE_KEY"
           sudo chown "$(id -un)" /dev/kvm
           printf 'no\n' | avdmanager create avd --force --name releaseTest --package 'system-images;android-36;google_apis;x86_64'
+          emulator="$ANDROID_HOME/emulator/emulator"
+          test -x "$emulator"
           export ANDROID_SERIAL=emulator-5554
           adb start-server
-          emulator -accel-check
-          env -u UNITRADING_LICENSE_KEY emulator -avd releaseTest -port 5554 -no-window -gpu swiftshader_indirect \
+          "$emulator" -accel-check
+          env -u UNITRADING_LICENSE_KEY "$emulator" -avd releaseTest -port 5554 -no-window -gpu swiftshader_indirect \
             -no-snapshot -noaudio -no-boot-anim -camera-back none >"$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
@@ -55,6 +53,8 @@ jobs:
             exit 1
           fi
           echo 'ANDROID_EMULATOR_READY'
+          python3 scripts/check-release-versions.py
+          env -u UNITRADING_LICENSE_KEY ./gradlew :androidApp:assembleStandardRelease :androidApp:assembleGeckoRelease -PgeckoAbi=x86_64 --no-daemon
           adb shell input keyevent 82
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
