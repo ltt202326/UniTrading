@@ -4,6 +4,7 @@ import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.OrderFlowSnapshot
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.hasSharedCandlePrefix
 
 internal const val LIVE_HISTORY_HEADROOM = 256
 
@@ -100,7 +101,7 @@ internal class PineRealtimeSession(
             (0 until minOf(previous.lastIndex, sample.size)).any { priorWindows?.get(it) != windows[it] })
         if (previous.isEmpty() || realtime != live || sample.size < previous.size ||
             script.usesRequestBarLimit && sample.size != previous.size ||
-            windowChanges || (sample !== previous && (0 until previous.lastIndex).any { sample[it] != previous[it] })) {
+            windowChanges || historyChanged(previous, sample, security?.executionStats)) {
             return rebuild(sample, realtime, lastConfirmed, security, windows)
         }
 
@@ -184,6 +185,13 @@ internal class PineRealtimeSession(
         return result
     }
 
+    private fun historyChanged(previous: List<Candle>, sample: List<Candle>, stats: PineExecutionStats?): Boolean {
+        if (sample === previous || hasSharedCandlePrefix(previous, sample, previous.lastIndex)) return false
+        val changed = (0 until previous.lastIndex).firstOrNull { sample[it] != previous[it] }
+        stats?.let { it.historyComparisons += changed?.plus(1) ?: previous.lastIndex }
+        return changed != null
+    }
+
     /** Keep the live origin for a bounded batch of new bars. Moving it every bar would replay the whole window. */
     private fun liveSample(candles: List<Candle>, realtime: Boolean, lastConfirmed: Boolean, canCarryPrefix: Boolean): List<Candle> {
         val openBar = realtime && !lastConfirmed && initialHistoryLimit < availableHistoryLimit
@@ -225,7 +233,10 @@ internal class PineRealtimeSession(
             if (previous.unavailable[frame] != next.unavailable[frame]) return SecurityUpdate.HISTORY
             val before = previous.feeds[frame]
             val after = next.feeds[frame]
-            if (before == after) continue
+            val sharedPrefix = before != null && after != null && before.size == after.size &&
+                hasSharedCandlePrefix(before, after, before.lastIndex)
+            val unchanged = if (sharedPrefix) before?.last() == after?.last() else before == after
+            if (unchanged) continue
             if (live && realtime && !next.replay && executionFrame == null &&
                 frame.seconds > timeframe.seconds && !previous.previousBarsCanSeeDeveloping(frame) &&
                 before != null && after != null && after.size > before.size && before.indices.all { before[it] == after[it] }) {
@@ -242,7 +253,8 @@ internal class PineRealtimeSession(
                 executionFrame != null || sample.size != bars.size || sample.last().timeMs != bars.last().timeMs ||
                 frame.seconds <= timeframe.seconds || previous.previousBarsCanSeeDeveloping(frame) ||
                 before.isNullOrEmpty() || after.isNullOrEmpty() || before.size != after.size ||
-                before.last().timeMs != after.last().timeMs || (0 until before.lastIndex).any { before[it] != after[it] }) {
+                before.last().timeMs != after.last().timeMs ||
+                !sharedPrefix && (0 until before.lastIndex).any { before[it] != after[it] }) {
                 return SecurityUpdate.HISTORY
             }
             // With lookahead off, closed chart bars can only have read completed target candles.

@@ -56,6 +56,7 @@ internal class PineSecurityContext(
     private val targetCache: PineTargetCache? = null,
     /** Developing candles reconstructed from revealed replay bars, keyed by broker symbol and source frame. */
     val replayCrossPartialFrames: Set<Pair<String, Timeframe>> = emptySet(),
+    val executionStats: PineExecutionStats? = null,
 ) {
     private class TargetResult(val chartSource: List<Candle>?, val series: PineTargetSeries)
 
@@ -311,8 +312,9 @@ internal class PineSecurityContext(
             targetCache?.plan(origin.script, expressionSite, ::createPlan) ?: createPlan()
         }
         if (plan.nested) usesNestedRequests = true
-        fun evaluate() = evaluateTarget(plan.script, call, scopeKey, instrument, target, expression, foreground,
-            background, inputs, checkCancelled, data, barsCount, supplied != null, origin, depth)
+        fun evaluate(keepCheckpoint: Boolean = false, resume: PineTargetResume? = null) =
+            evaluateTarget(plan.script, call, scopeKey, instrument, target, expression, foreground,
+                background, inputs, checkCancelled, data, barsCount, supplied != null, origin, depth, keepCheckpoint, resume)
         val series = when {
             data.candles.isEmpty() -> {
                 if (!completeOnly) throw PineSecurityPending(source, instrument.symbol.takeIf { cross })
@@ -323,9 +325,14 @@ internal class PineSecurityContext(
                 val signature = PineTargetSignature(origin.script, instrument, regular, electronic, confirmed,
                     foreground, background, inputs, replay,
                     mainTickerId = origin.instrument.symbol, mainPeriod = origin.resolution.period)
-                targetCache.series(site, signature, data.candles, ::evaluate)
+                val keepCheckpoint = !replay && asOf != null && !cross && !completeOnly && barsCount == 0 &&
+                    scopeKey == "root" && target.nominalFrame.seconds > origin.resolution.nominalFrame.seconds &&
+                    target.nominalFrame.seconds < Timeframe.DAY && plan.script.canCheckpointTarget(expression)
+                targetCache.series(site, signature, data.candles) { resume ->
+                    evaluate(keepCheckpoint, resume.takeIf { keepCheckpoint })
+                }
             }
-            else -> evaluate()
+            else -> evaluate().series
         }
         results[site] = TargetResult(localSource, series)
         return series
@@ -334,7 +341,8 @@ internal class PineSecurityContext(
     private fun evaluateTarget(script: PineScript, call: PineExpr.Call, scopeKey: String, instrument: Instrument, target: PineResolution,
         expression: PineExpr, foreground: Int, background: Int, inputs: Map<String, String>, checkCancelled: () -> Unit,
         source: PreparedBars, barsCount: Int, alreadyAggregated: Boolean, origin: PineRequestOrigin, depth: Int,
-    ): PineTargetSeries {
+        keepCheckpoint: Boolean, resume: PineTargetResume?,
+    ): PineTargetEvaluation {
         val bars: List<Candle>
         val intervals: List<PineSecurityWindow>
         if (target.aggregated && !alreadyAggregated) {
@@ -344,7 +352,9 @@ internal class PineSecurityContext(
             intervals = entries.map { it.window }
         } else {
             bars = source.candles
-            intervals = source.intervals
+            intervals = resume?.series?.first?.takeIf {
+                it.size == bars.size && it.last() == source.lastInterval
+            } ?: source.intervals
         }
         if (bars.isEmpty()) throw PineException("跨周期历史数据不足", call.line)
         if ((1 until intervals.size).any { i -> intervals[i - 1].start > intervals[i].start || intervals[i - 1].end > intervals[i].end })
@@ -352,19 +362,33 @@ internal class PineSecurityContext(
         val first = if (barsCount == 0) 0 else maxOf(0, bars.size - barsCount)
         val sample = bars.subList(first, bars.size)
         val windows = intervals.subList(first, intervals.size)
-        val runtime = PineRuntime(script, sample, instrument, target.nominalFrame, foreground, background, false, inputs,
-            checkCancelled, this, frameResolution = target, frameWindows = windows, sessionRegular = regular,
-            requestOrigin = origin, requestDepth = depth + 1)
-        val exporter = PineSecurityExporter(runtime, call.line)
-        val data = sample.indices.map { index ->
+        val start = resume?.closedBars ?: 0
+        val runtime = when {
+            resume == null -> PineRuntime(script, sample, instrument, target.nominalFrame, foreground, background, false, inputs,
+                checkCancelled, this, frameResolution = target, frameWindows = windows, sessionRegular = regular,
+                requestOrigin = origin, requestDepth = depth + 1)
+            start == sample.lastIndex -> resume.checkpoint
+            else -> resume.checkpoint.checkpoint(sample, this, windows)
+        }
+        fun evaluateBar(worker: PineRuntime, exporter: PineSecurityExporter, index: Int): Any? {
             checkCancelled()
             val last = index == sample.lastIndex
             val confirmed = !last || asOf == null || windows[index].end <= asOf
-            runtime.step(index, PineBarState(last = last, confirmed = confirmed, realtime = !replay && !confirmed))
-            val value = runtime.evaluateSecurityExpression(expression, scopeKey, script.securityCaptures["$scopeKey:${call.id}"])
-            exporter.snapshot(value, allowArray = call.name == "request.security")
+            worker.step(index, PineBarState(last = last, confirmed = confirmed, realtime = !replay && !confirmed))
+            val value = worker.evaluateSecurityExpression(expression, scopeKey, script.securityCaptures["$scopeKey:${call.id}"])
+            return exporter.snapshot(value, allowArray = call.name == "request.security")
         }
-        return windows to data
+        val data = ArrayList<Any?>(sample.size)
+        if (resume != null) data.addAll(resume.series.second.subList(0, start))
+        val exporter = PineSecurityExporter(runtime, call.line)
+        val end = if (keepCheckpoint) sample.lastIndex else sample.size
+        for (index in start until end) data.add(evaluateBar(runtime, exporter, index))
+        if (!keepCheckpoint) return PineTargetEvaluation(windows to data)
+
+        // At a new target interval the former last bar runs again as a confirmed interior bar.
+        val tail = runtime.checkpoint(sample, this, windows)
+        data.add(evaluateBar(tail, PineSecurityExporter(tail, call.line), sample.lastIndex))
+        return PineTargetEvaluation(windows to data, runtime)
     }
 
     private fun prepareBars(input: List<Candle>, source: Timeframe, instrument: Instrument, acceptPartial: Boolean,
@@ -432,6 +456,31 @@ private class PineSecurityWindows(instrument: Instrument, private val regular: B
         pineSecurityWindow(bar, frame, regular, electronic, cme) { time ->
             session?.takeIf { it.contains(time) } ?: cmeElectronicSessionAt(time).also { session = it }
         }
+}
+
+private val targetPriceNames = setOf("open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4")
+
+/** These expressions depend on confirmed target samples, with no other chart or runtime state. */
+private fun PineScript.canCheckpointTarget(expression: PineExpr): Boolean {
+    val parameters = program.statements.map { statement ->
+        val declaration = statement as? PineStmt.Declare ?: return false
+        when (val value = declaration.initializer) {
+            is PineExpr.Literal -> if (value.value !is Number) return false
+            is PineExpr.Call -> if (value.isMethod || (value.name != "input.int" && value.name != "input.float") ||
+                callBindings["root:${value.id}"]?.function != null ||
+                value.arguments.any { it.value !is PineExpr.Literal }) return false
+            else -> return false
+        }
+        declaration.name
+    }
+    fun stable(value: PineExpr): Boolean = when (value) {
+        is PineExpr.Name -> value.path in targetPriceNames || value.path in parameters
+        is PineExpr.History -> value.offset is PineExpr.Literal && stable(value.value)
+        is PineExpr.Call -> !value.isMethod && value.name == "ta.ema" && callBindings["root:${value.id}"]?.function == null &&
+            value.arguments.all { it.value is PineExpr.Literal || stable(it.value) }
+        else -> false
+    }
+    return if (expression is PineExpr.Tuple) expression.values.all(::stable) else stable(expression)
 }
 
 /** A target expression must not reuse the current chart's local-function or block variables. */

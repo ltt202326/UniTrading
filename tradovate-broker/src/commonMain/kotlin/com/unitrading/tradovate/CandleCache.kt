@@ -2,6 +2,7 @@ package com.unitrading.tradovate
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.updateCandleHistoryTail
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.time.Instant
@@ -35,15 +36,8 @@ internal fun mergeCandles(previous: List<Candle>, incoming: List<Candle>, maxBar
     // The live stream normally revises only the newest bar; avoid rebuilding a large map on every tick.
     val latest = previous.lastOrNull()
     val update = incoming.singleOrNull()
-    if (latest != null && update != null && update.timeMs >= latest.timeMs) {
-        if (latest == update) return previous
-        val keep = previous.size - if (update.timeMs == latest.timeMs) 1 else 0
-        val from = maxOf(0, keep + 1 - maxBars)
-        val result = ArrayList<Candle>(minOf(maxBars, keep + 1))
-        for (i in from until keep) result.add(previous[i])
-        result.add(update)
-        return result
-    }
+    if (latest != null && update != null && update.timeMs >= latest.timeMs)
+        return updateCandleHistoryTail(previous, update, maxBars)
     // History pages arrive mostly in order, often older than the existing data. Merge them in linear time
     // instead of repeatedly building and sorting a map of the entire extended history.
     val ordered = if ((1 until incoming.size).all { incoming[it - 1].timeMs <= incoming[it].timeMs }) incoming

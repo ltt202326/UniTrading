@@ -3,10 +3,14 @@
 ## 简体中文
 
 - 行情批量补入 K 线后，Pine 指标在实时更新时保留已收线柱的变量、历史序列和计算状态。
+- Tradovate 和 Rithmic 的普通末柱更新复用已确认的 K 线前缀。Pine 对符合条件的同品种高周期价格与 EMA 请求复用已收线状态，实时更新仅执行目标周期的末柱。
+- Pine 复用技术指标的已确认样本窗口，盘中只记录当前柱的样本变化。
 
 ## English
 
 - Preserve Pine variables, series history, and indicator state for completed candles during realtime updates after a batch of candles arrives.
+- Reuse unchanged candle history on Tradovate and Rithmic tail updates. Eligible same-symbol higher-timeframe price and EMA requests reuse state from completed candles and evaluate only the last target candle on a tick.
+- Share confirmed sample windows for technical indicators and record only the current sample during intrabar updates.
 
 # v1.9.1
 

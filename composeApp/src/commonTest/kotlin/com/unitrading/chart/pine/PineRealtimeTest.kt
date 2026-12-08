@@ -3,6 +3,7 @@ package com.unitrading.chart.pine
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
 import com.unitrading.broker.Timeframe
+import com.unitrading.broker.updateCandleHistoryTail
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -122,6 +123,53 @@ class PineRealtimeTest {
         val closed = tick.dropLast(1) + tick.last().copy(low = 1650, close = 1650, volume = 3)
         checkUpdate(closed, confirmed = true, ticks = 3.0, stage = "close")
         checkUpdate(closed + candle(8, 1900), confirmed = false, ticks = 1.0, stage = "next bar")
+    }
+
+    @Test fun liveTailSnapshotsSkipHistoryComparisonAndUnmarkedCorrectionsRebuild() {
+        val worker = session("plot(close)")
+        val bars = List(8) { candle(it, (it + 10) * 100L) }
+        val first = updateCandleHistoryTail(bars, bars.last().copy(volume = 2), bars.size)
+        assertNotNull(worker.update(first, true, false, PineSecurityContext(emptyMap())))
+        val tick = updateCandleHistoryTail(first, first.last().copy(high = 1800, close = 1800), bars.size)
+        val tickStats = PineExecutionStats()
+        val live = assertNotNull(worker.update(tick, true, false, PineSecurityContext(emptyMap(), executionStats = tickStats)))
+        assertEquals(18.0, live.last(0))
+        assertEquals(1, tickStats.chartBars)
+        assertEquals(0, tickStats.historyComparisons)
+
+        val correction = tick.mapIndexed { index, bar -> if (index == 2) candle(index, 2500) else bar }
+        val historyStats = PineExecutionStats()
+        val revised = assertNotNull(worker.update(correction, true, false,
+            PineSecurityContext(emptyMap(), executionStats = historyStats)))
+        assertEquals(25.0, revised.plots.single().values[2])
+        assertEquals(bars.size, historyStats.chartBars)
+        assertEquals(3, historyStats.historyComparisons)
+        assertEquals(12.0, live.plots.single().values[2])
+    }
+
+    @Test fun percentileCheckpointRetainsMissingSamplesAndTiesAcrossTicks() {
+        val body = """
+            float source = close == 13 ? na : close
+            plot(ta.percentile_linear_interpolation(source, 4, 75))
+            plot(ta.percentile_nearest_rank(source, 4, 75))
+        """
+        val worker = session(body)
+        val reference = compilePine("//@version=6\nindicator(\"Percentile\")\n${body.trimIndent()}")
+        val bars = listOf(10, 10, 13, 12, 12, 12, 13, 12).mapIndexed { index, price -> candle(index, price * 100L) }
+
+        fun check(feed: List<Candle>, confirmed: Boolean) {
+            val expected = runPine(reference, feed, instrument, Timeframe.M1, lastBarConfirmed = confirmed)
+            val actual = assertNotNull(worker.update(feed, true, confirmed))
+            assertEquals(expected.plots.map { it.values.toList() }, actual.plots.map { it.values.toList() })
+        }
+
+        check(bars, false)
+        val missing = bars.dropLast(1) + candle(bars.lastIndex, 1300)
+        check(missing, false)
+        val revised = bars.dropLast(1) + candle(bars.lastIndex, 1600)
+        check(revised, false)
+        check(revised, true)
+        check(revised + candle(bars.size, 1200), false)
     }
 
     @Test fun sameContextForwardReplayReusesThePrefixAndReevaluatesTheFormerLastBar() {

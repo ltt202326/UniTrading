@@ -43,6 +43,15 @@ internal data class PineBarState(
 )
 
 internal val historicalPineBar = PineBarState()
+
+/** Optional measurements for a single chart update and the requests it executes. */
+internal class PineExecutionStats {
+    var chartBars = 0
+    var targetBars = 0
+    var historyComparisons = 0
+    var percentileSortNanos = 0L
+}
+
 private const val BAR_STATE_PAGE_SIZE = 256
 
 private class PineBarStates(size: Int) {
@@ -418,7 +427,9 @@ internal class PineRuntime(
     }
     private var tables = PineTables(script.overlay)
     private val securityObjects = mutableMapOf<PineSecurityObject, Any>()
-    private var visuals = PineVisuals(script.overlay, candles, factor)
+    private var visuals: PineVisuals? = null
+    private fun visuals(): PineVisuals =
+        visuals ?: PineVisuals(script.overlay, candles, factor).also { visuals = it }
     private var states = PineBarStates(candles.size)
     private var intrabarSeeds: Map<String, PineIntrabarValue> = emptyMap()
     private val appliedSeeds = mutableSetOf<String>()
@@ -490,6 +501,9 @@ internal class PineRuntime(
     }
 
     fun step(index: Int, state: PineBarState, seeds: PineIntrabarState = PineIntrabarState.Empty) {
+        security?.executionStats?.let { stats ->
+            if (requestDepth == 0) stats.chartBars++ else stats.targetBars++
+        }
         bar = index
         functionPriceBar = -1
         states[index] = state
@@ -514,7 +528,7 @@ internal class PineRuntime(
 
     fun result(): PineResult {
         checkCancelled()
-        return visuals.result(script.title, objects.snapshot()).copy(priceTables = tables.snapshot(true), paneTables = tables.snapshot(false), valueFormat = script.valueFormat, precision = script.precision,
+        return visuals().result(script.title, objects.snapshot()).copy(priceTables = tables.snapshot(true), paneTables = tables.snapshot(false), valueFormat = script.valueFormat, precision = script.precision,
             explicitPlotZorder = script.explicitPlotZorder, behindChart = script.behindChart)
     }
 
@@ -590,7 +604,7 @@ internal class PineRuntime(
         copy.seriesCount = seriesCount
         copy.historyPageCount = historyPageCount
         copy.tables = tables.checkpoint()
-        copy.visuals = visuals.checkpoint(nextCandles)
+        copy.visuals = visuals?.checkpoint(nextCandles)
         copy.states = states.checkpoint(nextCandles.size)
         copy.bar = bar
         copy.barLimit = barLimit
@@ -1473,7 +1487,7 @@ internal class PineRuntime(
                 else -> arrays.call(name, args, charge, records, plan.arrayType, temporaryArray)
             }
             Builtin.NEW_ARRAY -> arrays.call(name, args, charge, records)
-            Builtin.VISUAL -> visuals.call(name, call.id, args, bar)
+            Builtin.VISUAL -> visuals().call(name, call.id, args, bar)
         }
         return when (value) {
             is PinePivotValues -> arrays.create("float", value.levels, call.line, charge, requested = true)
@@ -1495,7 +1509,7 @@ internal class PineRuntime(
         }
         val sessionChanged = name == "ta.vwap" && !args.has("anchor") && timeframeChanged("1D", args.line)
         return functions.call(name, site, args, bar, functionRange, functionHigh, functionLow, functionVolume, functionClose,
-            sessionChanged, functionOpen, ta, charge)
+            sessionChanged, functionOpen, ta, security?.executionStats, charge)
     }
 
     private fun formatting(): PineTextFormats = textFormats ?: PineTextFormats().also { textFormats = it }

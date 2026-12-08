@@ -18,6 +18,7 @@ import kotlin.math.sqrt
 import kotlin.math.tan
 import kotlin.math.ulp
 import kotlin.random.Random
+import kotlin.time.measureTime
 
 private const val MAX_PERIOD = MAX_PINE_HISTORY
 private const val PINE_TA_ZERO = 1e-10
@@ -185,7 +186,8 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
 
     fun call(name: String, id: Int, args: PineArgs, bar: Int, trueRange: Double, high: Double, low: Double,
         volume: Double = Double.NaN, close: Double = Double.NaN, sessionChanged: Boolean = false,
-        open: Double = Double.NaN, ta: PineTaCallOptions? = null, charge: (Int) -> Unit): Any? = when (name) {
+        open: Double = Double.NaN, ta: PineTaCallOptions? = null, stats: PineExecutionStats? = null,
+        charge: (Int) -> Unit): Any? = when (name) {
         "math.sum" -> {
             val length = args.period()
             val value = args.number("source")
@@ -231,7 +233,7 @@ internal class PineFunctions(private val minimumTick: Double = Double.NaN, priva
         in pinePercentileFunctions -> {
             val length = args.period()
             site(id, args) { PercentileSite(ta.capacity(length)) }
-                .evaluate(bar, args.number("source"), length, args.percentile(), name == "ta.percentile_nearest_rank", charge)
+                .evaluate(bar, args.number("source"), length, args.percentile(), name == "ta.percentile_nearest_rank", stats, charge)
         }
         "ta.mode", "ta.median", "ta.range" -> {
             val length = args.period()
@@ -723,11 +725,32 @@ private open class BarSampleSite(private val capacity: Int) : Site() {
     private var samples = DoubleArray(minOf(16, capacity))
     private var stamps = IntArray(samples.size) { -1 }
     private var firstBar = -1
+    private var shared = false
+    private var pendingBar = -1
+    private var pendingSlot = -1
+    private var pendingValue = Double.NaN
 
-    protected fun <T : BarSampleSite> copyTo(copy: T): T = copied(copy).also {
-        it.samples = samples.copyOf()
-        it.stamps = stamps.copyOf()
-        it.firstBar = firstBar
+    private fun materializePending() {
+        if (pendingBar < 0) return
+        samples = samples.copyOf()
+        stamps = stamps.copyOf()
+        samples[pendingSlot] = pendingValue
+        stamps[pendingSlot] = pendingBar
+        pendingBar = -1
+        pendingSlot = -1
+        shared = false
+    }
+
+    protected fun <T : BarSampleSite> copyTo(copy: T): T {
+        // The checkpoint can share a confirmed window. Its next tick stores only one pending sample.
+        materializePending()
+        shared = true
+        return copied(copy).also {
+            it.samples = samples
+            it.stamps = stamps
+            it.firstBar = firstBar
+            it.shared = true
+        }
     }
 
     override fun checkpoint(): Site = copyTo(BarSampleSite(capacity))
@@ -735,6 +758,7 @@ private open class BarSampleSite(private val capacity: Int) : Site() {
     protected fun put(bar: Int, source: Double) {
         if (firstBar < 0) firstBar = bar
         if (bar - firstBar >= samples.size && samples.size < capacity) {
+            materializePending()
             var nextSize = samples.size
             do { nextSize = minOf(capacity, nextSize * 2) } while (nextSize <= bar - firstBar && nextSize < capacity)
             val grown = DoubleArray(nextSize)
@@ -748,15 +772,24 @@ private open class BarSampleSite(private val capacity: Int) : Site() {
             }
             samples = grown
             stamps = indices
+            shared = false
         }
+        if (pendingBar >= 0 && pendingBar != bar) materializePending()
         val slot = bar % samples.size
-        samples[slot] = source
-        stamps[slot] = bar
+        if (shared) {
+            pendingBar = bar
+            pendingSlot = slot
+            pendingValue = source
+        } else {
+            samples[slot] = source
+            stamps[slot] = bar
+        }
     }
 
     protected fun sample(bar: Int): Double {
         if (bar < 0) return Double.NaN
         val slot = bar % samples.size
+        if (slot == pendingSlot) return if (pendingBar == bar) pendingValue else Double.NaN
         return if (stamps[slot] == bar) samples[slot] else Double.NaN
     }
 
@@ -938,14 +971,16 @@ private class PercentileSite(private val capacity: Int) : BarSampleSite(capacity
     private var ordered = DoubleArray(0)
     override fun checkpoint(): Site = copyTo(PercentileSite(capacity))
 
-    fun evaluate(bar: Int, source: Double, length: Int?, percentage: Double, nearest: Boolean, charge: (Int) -> Unit): Double {
+    fun evaluate(bar: Int, source: Double, length: Int?, percentage: Double, nearest: Boolean,
+        stats: PineExecutionStats?, charge: (Int) -> Unit): Double {
         put(bar, source)
         if (length == null || percentage.isNaN() || bar + 1 < length) return Double.NaN
         charge(length)
         if (ordered.size < length) ordered = DoubleArray(length)
         for (offset in 0 until length) ordered[offset] = sample(bar - length + 1 + offset)
         chargeSort(length, charge)
-        ordered.sort(0, length)
+        if (stats == null) ordered.sort(0, length)
+        else stats.percentileSortNanos += measureTime { ordered.sort(0, length) }.inWholeNanoseconds
         if (nearest) return ordered[ceil(percentage * length / 100).toInt().coerceAtLeast(1) - 1]
         val rank = (percentage * length / 100 - 0.5).coerceIn(0.0, (length - 1).toDouble())
         val lower = rank.toInt()
