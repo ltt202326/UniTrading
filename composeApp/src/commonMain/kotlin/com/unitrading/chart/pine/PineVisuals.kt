@@ -8,7 +8,8 @@ private const val MAX_PINE_OFFSET = 500
 private data class VisualRef(val id: Int, val level: Boolean, val onPrice: Boolean)
 
 /** One bounded output buffer per plotting call site, separate from series and from persistent drawing objects. */
-internal class PineVisuals(private val overlay: Boolean, private val candles: List<Candle>, private val priceFactor: Double) {
+internal class PineVisuals(private val overlay: Boolean, private val candles: List<Candle>, private val priceFactor: Double,
+    private val emptyTints: Array<Int?> = arrayOfNulls(candles.size)) {
     private val plots = mutableMapOf<Int, PinePlot>()
     private val levels = mutableMapOf<Int, PineLevel>()
     private val fills = mutableMapOf<Int, PineFill>()
@@ -21,12 +22,13 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
     private val candleWindows = mutableMapOf<Int, Int>()
     private val fillWindows = mutableMapOf<Int, Int>()
     private val markWindows = mutableMapOf<Int, Int>()
-    private val backgrounds = arrayOfNulls<Int>(candles.size)
-    private val priceBackgrounds = if (overlay) backgrounds else arrayOfNulls<Int>(candles.size)
-    private val barColors = arrayOfNulls<Int>(candles.size)
+    private var backgrounds: Array<Int?>? = null
+    private var priceBackgrounds: Array<Int?>? = null
+    private var barColors: Array<Int?>? = null
 
     /** Copy chart outputs so a speculative realtime bar cannot mutate a committed result. */
-    fun checkpoint(nextCandles: List<Candle>): PineVisuals = PineVisuals(overlay, nextCandles, priceFactor).also { copy ->
+    fun checkpoint(nextCandles: List<Candle>): PineVisuals = PineVisuals(overlay, nextCandles, priceFactor,
+        if (nextCandles.size == emptyTints.size) emptyTints else arrayOfNulls(nextCandles.size)).also { copy ->
         for ((id, plot) in plots) {
             val values = plot.values.copyOf(nextCandles.size)
             if (nextCandles.size > plot.values.size) values.fill(Double.NaN, plot.values.size, nextCandles.size)
@@ -47,9 +49,9 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         copy.markOrigins.addAll(markOrigins)
         copy.plotWindows.putAll(plotWindows); copy.candleWindows.putAll(candleWindows)
         copy.fillWindows.putAll(fillWindows); copy.markWindows.putAll(markWindows)
-        backgrounds.copyInto(copy.backgrounds, endIndex = minOf(backgrounds.size, nextCandles.size))
-        if (!overlay) priceBackgrounds.copyInto(copy.priceBackgrounds, endIndex = minOf(priceBackgrounds.size, nextCandles.size))
-        barColors.copyInto(copy.barColors, endIndex = minOf(barColors.size, nextCandles.size))
+        copy.backgrounds = backgrounds?.copyOf(nextCandles.size)
+        copy.priceBackgrounds = priceBackgrounds?.copyOf(nextCandles.size)
+        copy.barColors = barColors?.copyOf(nextCandles.size)
     }
 
     fun result(title: String, drawings: List<PineDrawing>): PineResult {
@@ -77,8 +79,10 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
                 wickColors = plot.wickColors.copyOf().also { it.fill(null, 0, cutoff) },
                 borderColors = plot.borderColors.copyOf().also { it.fill(null, 0, cutoff) })
         }
+        val paneTints = backgrounds ?: emptyTints
+        val priceTints = if (overlay) paneTints else priceBackgrounds ?: emptyTints
         return PineResult(title, overlay, filteredPlots, levels.values.toList(), filteredFills, filteredMarks,
-            drawings, backgrounds, barColors, priceBackgrounds, filteredCandles, alerts.values.toList(), visualOrder.toList())
+            drawings, paneTints, barColors ?: emptyTints, priceTints, filteredCandles, alerts.values.toList(), visualOrder.toList())
     }
 
     fun call(name: String, id: Int, args: PineArgs, bar: Int): Any? {
@@ -197,9 +201,9 @@ internal class PineVisuals(private val overlay: Boolean, private val candles: Li
         if (target !in candles.indices) return
         val color = args.color("color") ?: return
         val buffer = when {
-            name == "barcolor" -> barColors
-            args.onPrice() -> priceBackgrounds
-            else -> backgrounds
+            name == "barcolor" -> barColors ?: arrayOfNulls<Int>(candles.size).also { barColors = it }
+            !overlay && args.onPrice() -> priceBackgrounds ?: arrayOfNulls<Int>(candles.size).also { priceBackgrounds = it }
+            else -> backgrounds ?: arrayOfNulls<Int>(candles.size).also { backgrounds = it }
         }
         buffer[target] = color
     }

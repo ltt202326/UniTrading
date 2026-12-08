@@ -172,6 +172,25 @@ class PineRealtimeTest {
         check(revised + candle(bars.size, 1200), false)
     }
 
+    @Test fun realtimeTintsDoNotModifySharedEmptyResults() {
+        val worker = session("""
+            bgcolor(close > 12 ? color.red : na)
+            barcolor(close > 12 ? color.blue : na)
+        """)
+        val bars = listOf(candle(0, 1000), candle(1, 1100))
+        val before = assertNotNull(worker.update(bars, true, false))
+        val painted = assertNotNull(worker.update(bars.dropLast(1) + candle(1, 1300), true, false))
+        assertTrue(before.backgrounds.all { it == null })
+        assertTrue(before.barColors.all { it == null })
+        assertNotNull(painted.backgrounds.last())
+        assertEquals(painted.backgrounds.last(), painted.priceBackgrounds.last())
+        assertNotNull(painted.barColors.last())
+        val reset = assertNotNull(worker.update(bars, true, false))
+        assertTrue(reset.backgrounds.all { it == null })
+        assertTrue(reset.barColors.all { it == null })
+        assertNotNull(painted.backgrounds.last())
+    }
+
     @Test fun sameContextForwardReplayReusesThePrefixAndReevaluatesTheFormerLastBar() {
         val code = compilePine("""
             //@version=6
