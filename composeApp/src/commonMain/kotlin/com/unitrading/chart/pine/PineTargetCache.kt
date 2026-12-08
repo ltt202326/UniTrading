@@ -2,6 +2,7 @@ package com.unitrading.chart.pine
 
 import com.unitrading.broker.Candle
 import com.unitrading.broker.Instrument
+import com.unitrading.broker.hasSharedCandlePrefix
 
 internal typealias PineTargetSeries = Pair<List<PineSecurityWindow>, List<Any?>>
 
@@ -18,9 +19,14 @@ internal data class PineTargetSignature(
     val mainTickerId: String, val mainPeriod: String,
 )
 
+internal data class PineTargetEvaluation(val series: PineTargetSeries, val checkpoint: PineRuntime? = null)
+
+internal data class PineTargetResume(val checkpoint: PineRuntime, val series: PineTargetSeries, val closedBars: Int)
+
 /** A single chart script owns this cache, and accesses it from its sequential background worker. */
 internal class PineTargetCache {
-    private data class Entry(val signature: PineTargetSignature, val candles: List<Candle>, val series: PineTargetSeries, val cost: Long)
+    private data class Entry(val signature: PineTargetSignature, val candles: List<Candle>,
+        val evaluation: PineTargetEvaluation, val cost: Long)
     private val entries = linkedMapOf<PineTargetSite, Entry>()
     private var used = 0L
     private var planScript: PineScript? = null
@@ -37,19 +43,30 @@ internal class PineTargetCache {
         return plan
     }
 
-    fun series(site: PineTargetSite, signature: PineTargetSignature, candles: List<Candle>, compute: () -> PineTargetSeries): PineTargetSeries {
+    fun series(site: PineTargetSite, signature: PineTargetSignature, candles: List<Candle>,
+        compute: (PineTargetResume?) -> PineTargetEvaluation): PineTargetSeries {
         val hit = entries.remove(site)
+        var resume: PineTargetResume? = null
         if (hit != null) {
             if (hit.signature == signature && hit.candles == candles) {
                 entries[site] = hit
-                return hit.series
+                return hit.evaluation.series
+            }
+            val checkpoint = hit.evaluation.checkpoint
+            val closedBars = hit.candles.lastIndex
+            if (checkpoint != null && candles.size >= hit.candles.size &&
+                hit.signature.copy(confirmed = signature.confirmed) == signature &&
+                (hasSharedCandlePrefix(hit.candles, candles, closedBars) ||
+                    (0 until closedBars).all { hit.candles[it] == candles[it] })) {
+                resume = PineTargetResume(checkpoint, hit.evaluation.series, closedBars)
             }
             used -= hit.cost
         }
-        val result = compute()
+        val evaluation = compute(resume)
+        val result = evaluation.series
         val cost = candles.size.toLong() + result.second.sumOf(::pineSecurityValueCost)
         if (cost <= CELL_LIMIT) {
-            entries[site] = Entry(signature, candles, result, cost)
+            entries[site] = Entry(signature, candles, evaluation, cost)
             used += cost
             while (used > CELL_LIMIT || entries.size > 8) used -= entries.remove(entries.keys.first())!!.cost
         }

@@ -2113,11 +2113,11 @@ class RithmicBroker(
         val bars = history[series] ?: emptyList()
         val last = bars.lastOrNull()
         val next = when {
-            last == null || start > last.timeMs -> bars + Candle(start, price, price, price, price, size)
-            start == last.timeMs -> bars.dropLast(1) + last.copy(high = maxOf(last.high, price), low = minOf(last.low, price), close = price, volume = (last.volume ?: 0) + size)
+            last == null || start > last.timeMs -> Candle(start, price, price, price, price, size)
+            start == last.timeMs -> last.copy(high = maxOf(last.high, price), low = minOf(last.low, price), close = price, volume = (last.volume ?: 0) + size)
             else -> return
         }
-        updateTimeHistory(series, next.takeLast(chartCacheBars), start)
+        updateTimeHistory(series, updateCandleHistoryTail(bars, next, chartCacheBars), start)
         val previousStart = start - series.second.millis
         if (last?.timeMs == previousStart || bootstrap?.fast?.start == previousStart) refreshClosedBar(series, previousStart)
         regular.sourceChanged(series, history[series].orEmpty())
