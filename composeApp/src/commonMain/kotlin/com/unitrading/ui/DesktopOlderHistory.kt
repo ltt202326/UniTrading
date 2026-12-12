@@ -29,6 +29,8 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         private set
     var notice by mutableStateOf<String?>(null)
         private set
+    private val unified = symbol.endsWith("1!")
+    private val basis = broker.seriesVersion(symbol)
     private var previous = emptyList<Candle>()
     private var job: Job? = null
     private var attempted: Long? = null
@@ -50,18 +52,24 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
 
     fun request(before: Long) {
         if (before <= earliest || job?.isActive == true || attempted == before) return
+        if (unified && (broker.seriesVersion(symbol) != basis || older.firstOrNull()?.timeMs?.let { before > it } == true)) return
         attempted = before
         notice = "正在读取更早的历史 K 线…"
         job = scope.launch {
             try {
                 val regularIntraday = regular && frame.seconds <= Timeframe.DAY
                 val saved = if (useCache) broker.cachedHistory(symbol, frame, regularIntraday) else null
+                var cached = emptyList<Candle>()
                 val connected = saved?.coverage?.lastOrNull { it.start < before && it.end >= before }
                 if (saved != null && connected != null) {
                     val until = lowerBound(saved.candles, before)
                     val from = maxOf(0, until - 3_000, lowerBound(saved.candles, connected.start))
+                    if (unified && broker.seriesVersion(symbol) != basis) return@launch
                     if (from < until) {
-                        older = mergeCandleHistory(saved.candles.subList(from, until), older)
+                        cached = saved.candles.subList(from, until)
+                        older = mergeCandleHistory(cached, older)
+                    }
+                    if (cached.isNotEmpty() && (!unified || cached.size >= 3_000)) {
                         notice = null
                         return@launch
                     }
@@ -69,12 +77,23 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                 val source = if (regularIntraday) if (frame.isSeconds) Timeframe.ofSeconds(1) else Timeframe.M1 else frame
                 val day = 86_400_000L
                 val window = if (regularIntraday) (if (frame.isSeconds) day else 14 * day) else (frame.millis * 3_000L).coerceIn(day, 180 * day)
-                var end = before
+                var end = cached.firstOrNull()?.timeMs ?: before
+                val floor = if (cached.isEmpty()) earliest else maxOf(earliest, before - window)
+                if (end <= floor) { notice = null; return@launch }
                 var found = emptyList<Candle>()
                 var attempts = 0
-                while (found.isEmpty() && end > earliest && attempts++ < 3) {
-                    val start = (end - window).coerceAtLeast(0L).let { if (regularIntraday) it / day * day else it }.coerceAtLeast(earliest)
+                while (found.isEmpty() && end > floor && attempts++ < 3) {
+                    val start = (end - window).coerceAtLeast(0L).let { if (regularIntraday) it / day * day else it }.coerceAtLeast(floor)
                     val response = fetchRange(source, start, end)
+                    if (unified && broker.seriesVersion(symbol) != basis) return@launch
+                    if (unified && !response.cacheable) {
+                        val partial = if (regularIntraday) aggregateRegularMinutes(symbol, frame, response.candles, start)
+                            .filter { regularBucketEnd(it.timeMs, frame) <= end } else response.candles
+                        if (partial.isNotEmpty()) older = mergeCandleHistory(partial, older, 50_000)
+                        attempted = null
+                        notice = response.warning ?: "连续历史尚未核实，请重试"
+                        return@launch
+                    }
                     check(response.cacheable) { response.warning ?: "数据源无法确认更早历史" }
                     found = if (regularIntraday) aggregateRegularMinutes(symbol, frame, response.candles, start)
                         else response.candles
@@ -92,9 +111,10 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
                     }
                     end = start
                 }
-                if (found.isEmpty()) notice = "券商未返回更早的历史 K 线。"
+                if (found.isEmpty()) notice = if (cached.isEmpty()) "券商未返回更早的历史 K 线。" else null
                 else {
-                    older = mergeCandleHistory(found, older)
+                    if (unified && broker.seriesVersion(symbol) != basis) return@launch
+                    older = if (unified) mergeCandleHistory(found.takeLast(3000 - cached.size), older, 50_000) else mergeCandleHistory(found, older)
                     notice = null
                 }
             } catch (cancel: CancellationException) { throw cancel }
@@ -102,6 +122,6 @@ internal class DesktopOlderHistory(private val broker: BrokerPlugin, private val
         }
     }
 
-    fun dispose() { job?.cancel() }
+    fun dispose() { job?.cancel(); attempted = null }
 
 }

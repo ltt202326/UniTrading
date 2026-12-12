@@ -1,3 +1,13 @@
+# Unreleased
+
+## 简体中文
+
+- Tradovate 新增 `ROOT1!` 连续期货图表。按上一完整交易日成交量核实主力，以最近一次反超日为界拼接官方历史与主力原价。长按自选行可复制诊断。持仓和挂单保留原月份。
+
+## English
+
+- Added Tradovate `ROOT1!` charts. The last completed session determines the active month. A single daily-close adjustment connects earlier official history to that contract. Long-press a watchlist entry to copy diagnostics. Existing positions and orders retain their original contracts.
+
 # v1.9.2
 
 ## 简体中文

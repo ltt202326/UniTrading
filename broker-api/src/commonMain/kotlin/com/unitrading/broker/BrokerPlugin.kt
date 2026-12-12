@@ -14,6 +14,9 @@ data class HistoricalRangeResult(val candles: List<Candle>, val warning: String?
     val requestStatistics: HistoricalRequestStatistics? = null)
 
 interface BrokerPlugin {
+    /** Identity for discarding derived chart and Pine results after a change of source or price basis. */
+    fun seriesVersion(symbol: String): Long = 0L
+    fun continuousDiagnostics(symbol: String): String? = null
     val descriptor: BrokerDescriptor
     val capabilities: BrokerCapabilities
     val instruments: List<Instrument>

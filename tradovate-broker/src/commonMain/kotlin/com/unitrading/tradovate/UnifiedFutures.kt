@@ -1,0 +1,231 @@
+package com.unitrading.tradovate
+
+import com.unitrading.broker.*
+import kotlinx.coroutines.*
+import kotlinx.datetime.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+import kotlin.time.Instant
+
+internal const val MONTH_CODES = "FGHJKMNQUVXZ"
+internal const val DAY_MS_FUTURES = 86_400_000L
+internal fun String.isUnified() = endsWith("1!") && length > 2
+private fun Long.dateCode() = Instant.fromEpochMilliseconds(this).toString().take(10).replace("-", "").toLong()
+
+/** Product metadata describes the cycle. A listed serial month need not be a lead month. */
+@Serializable
+internal data class ProductSpec(val root: String, val id: Long, val exchangeId: Long, val exchange: String,
+    val months: String, val tick: Long, val decimals: Int, val multiplier: Long, val delivery: String) {
+    val symbol get() = "${root}1!"
+    val official get() = "@$root"
+    fun adjacent(ym: Int, step: Int): Int {
+        var i = (ym / 100) * 12 + ym % 100 - 1
+        repeat(12) {
+            i += step
+            if (MONTH_CODES[i % 12] in months) return i / 12 * 100 + i % 12 + 1
+        }
+        error("缺少正常交割月份")
+    }
+}
+
+internal object FuturesProductSpecRegistry {
+    private val cycles = buildMap {
+        fun group(codes: String, roots: String) = roots.split(" ").forEach { put(it, codes) }
+        group("HMUZ", "ES MES NQ MNQ YM MYM RTY M2K ZB ZN ZF ZT UB TN 6E 6J 6B 6A 6C 6S 6M 6N")
+        group("GJMQVZ", "GC MGC QO")
+        group("HKNUZ", "SI SIL QI HG MHG QC ZC ZW ZO MZC MZW")
+        group("FHKNQUX", "ZS MZS")
+        group("FHKNQUVZ", "ZM ZL MZM MZL")
+        group(MONTH_CODES, "CL MCL NG MNG HO RB")
+    }
+    private val cash = "ES MES NQ MNQ YM MYM RTY M2K MCL MNG QG QM".split(" ")
+    private val physical = "CL NG HO RB GC MGC SI SIL HG ZB ZN ZF ZT UB TN 6E 6J 6B 6A 6C 6S 6M 6N ZC ZW ZO ZS ZM ZL".split(" ")
+
+    fun resolve(product: JsonObject, exchange: String): ProductSpec {
+        val root = product.str("name").orEmpty()
+        require(root.matches(Regex("[A-Z0-9]{1,16}")) && product.str("productType") == "Futures" &&
+            exchange.isNotBlank() && product.str("status") !in listOf("Inactive", "Locked")) { "期货产品或交易所未核实" }
+        val raw = product.str("months").orEmpty().trim().uppercase()
+        val months = cycles[root] ?: raw.let {
+            require(it.length in 1..12 && it.all { code -> code in MONTH_CODES } && it.toSet().size == it.length) {
+                "产品目录缺少可核实的正常月份"
+            }
+            MONTH_CODES.filter { code -> code in it }
+        }
+        val tick = requireNotNull(product.priceValue("tickSize")?.takeIf { it > 0 })
+        val multiplier = requireNotNull(product.priceValue("valuePerPoint")?.takeIf { it > 0 })
+        val delivery = when (root) {
+            in cash -> "cash"
+            in physical -> "physical"
+            else -> "broker"
+        }
+        return ProductSpec(root, product.positive("id"), product.positive("exchangeId"), exchange, months, tick,
+            formatFixed(tick, 6).trimEnd('0').substringAfter('.', "").length, multiplier, delivery)
+    }
+}
+
+private fun JsonObject.positive(key: String) = requireNotNull(long(key)?.takeIf { it > 0 }) { "缺少有效 $key" }
+
+@Serializable
+internal data class DatedFuture(val symbol: String, val id: Long, val maturityId: Long, val ym: Int,
+    val expiry: Long, val intent: Long? = null) {
+    val safeUntil get() = minOf(expiry, intent ?: expiry)
+    val referenceDate get() = safeUntil.dateCode()
+}
+
+@Serializable
+internal data class TradingDay(val day: Long, val open: Long, val close: Long) {
+    val stamp get() = dailyBarTimestamp(day)
+}
+@Serializable
+internal data class Comparison(val day: Long, val previous: Long, val current: Long)
+
+@Serializable
+internal data class ContinuousConfig(
+    val product: ProductSpec, val environment: String, val candidates: List<DatedFuture>, val volumes: List<Long>,
+    val main: DatedFuture, val previous: DatedFuture?, val verification: TradingDay, val effective: TradingDay,
+    val validUntil: Long, val checkedAt: Long, val comparisons: List<Comparison> = emptyList(),
+    val boundary: TradingDay? = null, val reference: Long? = null, val officialClose: Long? = null,
+    val mainClose: Long? = null, val offset: Long? = null, val officialVersion: Long = 1, val version: Long = 1,
+    val issue: String? = null, val window: List<Long> = emptyList(),
+) {
+    val ready get() = boundary != null && offset != null && reference != null
+    fun current(time: Long) = time in checkedAt until validUntil
+    fun cut(frame: Timeframe): Long = (boundary ?: effective).let { if (frame.isDaily) it.stamp else it.open }
+    fun executionId(symbol: String, time: Long): Long {
+        require(current(time) && symbol == main.symbol && time < main.safeUntil && main.id > 0 &&
+            main.symbol != product.official && main in candidates && candidates.count { it.id == main.id } == 1) {
+            "主力身份已过期、合约已切换或进入交割限制期"
+        }
+        return main.id
+    }
+}
+
+internal typealias DirectoryRead = suspend (String) -> JsonElement
+internal typealias DailyRead = suspend (String, Long, Long) -> List<Candle>
+
+internal class MainContractResolver(private val read: DirectoryRead, private val daily: DailyRead) {
+    suspend fun resolve(spec: ProductSpec, env: String, now: Long, old: ContinuousConfig?): ContinuousConfig {
+        val listed = read("contractMaturity/deps?masterid=${spec.id}").jsonArray.map { it.jsonObject }
+        val normal = listed.filter {
+            require(it.long("productId") == spec.id) { "月份与产品标识不一致" }
+            val ym = it.long("expirationMonth") ?: error("缺少交割年月")
+            require(ym in 190001..299912 && ym % 100 in 1..12) { "无效交割年月" }
+            MONTH_CODES[ym.toInt() % 100 - 1] in spec.months
+        }
+        fun expiry(row: JsonObject) = requireNotNull(row.str("expirationDate")?.let(::timestamp)) { "缺少最后交易时间" }
+        val active = normal.filter { expiry(it) > now }.sortedBy { it.long("expirationMonth") }.take(3)
+        require(active.size == 3) { "不足三个正常未到期月份" }
+        val firstYM = active.first().positive("expirationMonth").toInt()
+        val priorYM = spec.adjacent(firstYM, -1)
+        val prior = normal.singleOrNull { it.long("expirationMonth") == priorYM.toLong() }
+        val selected = listOfNotNull(prior) + active
+        val ids = selected.map { it.positive("id") }
+        require(ids.distinct().size == ids.size) { "月份标识重复" }
+        val contracts = read("contract/ldeps?masterids=${ids.joinToString(",")}").jsonArray.map { it.jsonObject }
+        fun dated(row: JsonObject, choices: List<JsonObject>): DatedFuture {
+            val ym = row.positive("expirationMonth").toInt()
+            val id = row.positive("id")
+            val code = spec.root + MONTH_CODES[ym % 100 - 1]
+            val item = requireNotNull(choices.singleOrNull { it.long("contractMaturityId") == id && it.str("name")?.startsWith(code) == true }) {
+                "无法唯一识别实际月份"
+            }
+            val name = requireNotNull(item.str("name"))
+            val suffix = name.removePrefix(code)
+            require(suffix.length in listOf(1, 2, 4) && (ym / 100).toString().endsWith(suffix)) { "实际合约与交割年月不一致" }
+            val intent = row.str("firstIntentDate")?.let { requireNotNull(timestamp(it)) { "交割风险日期无效" } }
+            return DatedFuture(name, item.positive("id"), id, ym, expiry(row), intent)
+        }
+        val three = active.map { dated(it, contracts) }
+        require(three.map { it.id }.distinct().size == 3 && three.zipWithNext().all { (a, b) ->
+            spec.adjacent(a.ym, 1) == b.ym && a.expiry < b.expiry }) { "候选月份缺失、重复或顺序异常" }
+        val calendar = read("tradingSession/ldeps?masterids=${three.joinToString(",") { it.maturityId.toString() }}")
+            .jsonArray.map { it.jsonObject }
+        val sessions = three.map { contract -> tradingDays(calendar, contract.maturityId) }
+        val completed = sessions.map { days -> requireNotNull(days.lastOrNull { it.close <= now }) { "缺少上一完整交易日" } }.distinct().singleOrNull()
+        val verified = requireNotNull(completed) { "候选交易日不一致" }
+        val live = requireNotNull(sessions.map { days -> days.firstOrNull { it.close > now } }.distinct().singleOrNull()) {
+            "缺少下一有效交易时段"
+        }
+        require(verified.close <= live.open && live.day > verified.day && now - verified.close <= 7 * DAY_MS_FUTURES) { "交易日历已失效" }
+        val counts = coroutineScope { three.map { c -> async {
+            volume(daily(c.symbol, verified.stamp, minOf(now, verified.stamp + DAY_MS_FUTURES)), verified)
+        } }.awaitAll() }
+        val maximum = counts.max()
+        val winner = requireNotNull(three.singleOrNull { maximum > 0 && counts[three.indexOf(it)] == maximum }) { "成交量并列或无有效交易" }
+        require(winner.safeUntil > now && winner.safeUntil > live.open) { "主力进入交割风险期" }
+        val previous = if (winner != three.first()) three[three.indexOf(winner) - 1] else prior?.let { row ->
+            try { dated(row, contracts) } catch (_: IllegalArgumentException) { null }
+        }
+        val same = old != null && old.main == winner && old.product == spec && old.environment == env
+        if (old != null && old.main.id != winner.id && old.main.expiry > now) {
+            require(winner.ym == spec.adjacent(old.main.ym, 1)) { "反向或跨月切换未核实" }
+        }
+        if (old != null && old.main.id != winner.id && winner.ym <= old.main.ym) error("主力反向切换或身份冲突")
+        val until = minOf(live.close, three.minOf { it.expiry }, winner.safeUntil)
+        if (same && old != null && old.boundary != null) return old.copy(candidates = three, volumes = counts,
+            verification = verified, effective = live, checkedAt = now, validUntil = until)
+        val base = ContinuousConfig(spec, env, three, counts, winner, previous, verified, live, until, now,
+            version = (old?.version ?: 0) + 1, officialVersion = if (old == null) 1 else old.officialVersion + if (same) 0 else 1)
+        return try {
+            val predecessor = previous ?: recoverPrevious(spec, priorYM, ::dated)
+            require(predecessor.id !in listOf(winner.id) && predecessor.ym == spec.adjacent(winner.ym, -1))
+            val activeDays = sessions[three.indexOf(winner)]
+            val dates = if (activeDays.count { it.day <= predecessor.referenceDate } >= 15 || predecessor in three) activeDays else {
+                // Some directories provide the earlier sessions on the preceding maturity only.
+                val earlier = read("tradingSession/ldeps?masterids=${predecessor.maturityId}").jsonArray.map { it.jsonObject }
+                val oldDays = tradingDays(earlier, predecessor.maturityId)
+                val combined = (oldDays + activeDays).distinct().sortedBy { it.day }
+                require(combined.zipWithNext().all { (a, b) -> a.day < b.day && a.close <= b.open }) { "交易日历不一致" }
+                combined
+            }
+            val comparison = dates.filter { it.day <= predecessor.referenceDate }.takeLast(15)
+            require(comparison.size == 15 && predecessor.referenceDate <= dates.last().day &&
+                dailyBarTimestamp(predecessor.referenceDate) - comparison.last().stamp < 7 * DAY_MS_FUTURES) { "交割参考日前的15个交易日未核实" }
+            val done = comparison.filter { it.close <= now }
+            require(done.isNotEmpty()) { "核实窗口尚未开始" }
+            val (a, b) = coroutineScope {
+                listOf(predecessor, winner).map { month -> async {
+                    daily(month.symbol, done.first().stamp, minOf(now, done.last().stamp + DAY_MS_FUTURES))
+                } }.awaitAll()
+            }
+            val rows = done.map { Comparison(it.day, volume(a, it), volume(b, it)) }
+            val cut = rows.firstOrNull { it.current > it.previous }?.let { row -> done.first { it.day == row.day } }
+            base.copy(previous = predecessor, comparisons = rows, window = comparison.map { it.day }, boundary = cut,
+                issue = if (cut == null) "15个交易日内未核实严格反超" else null)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            val detail = when (e.message) {
+                "完整交易日日成交量缺失" -> "核实窗口日成交量缺失"
+                "交割参考日前的15个交易日未核实", "核实窗口尚未开始", "交易日历不一致" -> e.message
+                else -> "上月身份或日行情不可用"
+            }
+            base.copy(issue = "历史分界未核实，$detail")
+        }
+    }
+
+    private suspend fun recoverPrevious(spec: ProductSpec, ym: Int, dated: (JsonObject, List<JsonObject>) -> DatedFuture): DatedFuture {
+        // Only the expected predecessor. The name is a lookup hint, never evidence of a decade.
+        val name = spec.root + MONTH_CODES[ym % 100 - 1] + (ym / 100 % 10)
+        val c = read("contract/find?name=$name").jsonObject
+        val m = read("contractMaturity/item?id=${c.positive("contractMaturityId")}").jsonObject
+        require(m.long("productId") == spec.id && m.long("expirationMonth") == ym.toLong())
+        return dated(m, listOf(c))
+    }
+}
+
+internal fun tradingDays(rows: List<JsonObject>, id: Long): List<TradingDay> {
+    val days = rows.filter { it.long("contractMaturityId") == id }.map {
+        val d = it.getValue("tradeDate").jsonObject
+        val day = d.positive("year") * 10000 + d.positive("month") * 100 + d.positive("day")
+        dailyBarTimestamp(day)
+        TradingDay(day, requireNotNull(it.str("startTime")?.let(::timestamp)), requireNotNull(it.str("endTime")?.let(::timestamp)))
+    }.sortedBy { it.open }
+    require(days.all { it.open < it.close } && days.zipWithNext().all { (a, b) -> a.close <= b.open && a.day < b.day }) {
+        "交易时段缺失或重叠"
+    }
+    return days
+}
+
+private fun volume(bars: List<Candle>, session: TradingDay): Long =
+    requireNotNull(bars.singleOrNull { it.timeMs == session.stamp }?.volume?.takeIf { it >= 0 }) { "完整交易日日成交量缺失" }

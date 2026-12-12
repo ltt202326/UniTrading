@@ -1,6 +1,9 @@
 package com.unitrading.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -220,7 +223,18 @@ internal fun MarketWatch(
         saveError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.Loss, style = type.bodySmall) }
     }
     bindingSymbol?.let { symbol ->
-        if (binding != null) ContinuousContractBindingDialog(
+        if (symbol.endsWith("1!")) {
+            val report = remember(plugin, symbol) { plugin.continuousDiagnostics(symbol) ?: "等待产品信息" }
+            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+            AlertDialog(onDismissRequest = { bindingSymbol = null },
+                title = { Text("$symbol · 连续行情诊断") },
+                text = { SelectionContainer { Text(report.take(1800), Modifier.verticalScroll(rememberScrollState())) } },
+                confirmButton = { TextButton(onClick = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(report))
+                    bindingSymbol = null
+                }) { Text("复制完整 JSON") } },
+                dismissButton = { TextButton(onClick = { bindingSymbol = null }) { Text("关闭") } })
+        } else if (binding != null) ContinuousContractBindingDialog(
             binding, symbol, catalog.instruments.firstOrNull { it.symbol == symbol }?.executionSymbol,
             onDismiss = { bindingSymbol = null },
         )
@@ -248,6 +262,7 @@ internal fun watchSubtitle(instrument: Instrument): String {
     if (!instrument.isContinuous) return instrument.name
     val contract = instrument.executionSymbol ?: instrument.quoteSymbol ?: return "连续 · ${instrument.executionLabel}"
     return "连续 · $contract" + when {
+        instrument.symbol.endsWith("1!") && instrument.tradeSymbolStatus?.contains("未核实") == true -> " · ${instrument.tradeSymbolStatus}"
         instrument.tradeSymbolStatus == "手动绑定" -> " · 手动绑定"
         instrument.executionSymbol != null -> ""
         instrument.tradeSymbolStatus?.startsWith("正在核实主力") == true -> " · 核实中"
@@ -316,7 +331,7 @@ internal fun MarketQuoteRow(
         .background(if (selected) colors.Selection else Color.Transparent)
         .then(contextClick)
         .combinedClickable(onClickLabel = "打开 ${instrument.symbol} 图表", onClick = onClick,
-            onLongClickLabel = if (onBind != null) "手动绑定到期合约" else null, onLongClick = onBind)
+            onLongClickLabel = if (onBind != null) (if (instrument.symbol.endsWith("1!")) "连续行情诊断" else "手动绑定到期合约") else null, onLongClick = onBind)
         .semantics { stateDescription = activity.description; this.selected = selected }) {
         val stacked = maxWidth < 280.dp || LocalDensity.current.fontScale > 1.15f
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

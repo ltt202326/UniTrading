@@ -49,13 +49,13 @@ internal fun joinedHistorySpans(spans: List<CandleHistorySpan>): List<CandleHist
 
 /** One bounded on-disk series for charts and replay. Separate verified ranges must never be joined across a gap. */
 class CandleCache(private val store: CandleCacheStore?, private val namespace: String, private val maxBars: Int = 2500,
-    private val priceDecimals: Int? = null) {
+    private val priceDecimals: Int? = null, private val allowSigned: Boolean = false) {
     private fun key(series: Pair<String, Timeframe>): String =
         "candles-v1-$namespace-${series.first.encodeToByteArray().joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }}-${series.second.id}"
 
     private fun decode(saved: CandleCacheSnapshot?, frame: Timeframe, now: Long): CachedCandleHistory {
         if (saved == null) return CachedCandleHistory()
-        if (saved.version != 1 || !validBars(saved.candles, now)) return CachedCandleHistory()
+        if (saved.version != 1 || !validBars(saved.candles, now, allowSigned)) return CachedCandleHistory()
         val bars = saved.candles.takeLast(maxBars)
         val oldest = bars.firstOrNull()?.timeMs ?: return CachedCandleHistory()
         val last = bars.last().timeMs
@@ -104,7 +104,7 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
     }
 
     private suspend fun merge(series: Pair<String, Timeframe>, bars: List<Candle>, span: CandleHistorySpan, now: Long) {
-        if (bars.isEmpty() || !validBars(bars, now)) return
+        if (bars.isEmpty() || !validBars(bars, now, allowSigned)) return
         store?.updateSnapshot(key(series)) { snapshot ->
             val saved = try { decode(snapshot, series.second, now) } catch (_: Exception) { CachedCandleHistory() }
             if (saved.candles.size >= maxBars && bars.last().timeMs < saved.candles.first().timeMs) return@updateSnapshot null
@@ -122,9 +122,9 @@ class CandleCache(private val store: CandleCacheStore?, private val namespace: S
 private fun candleEnd(time: Long, frame: Timeframe): Long =
     time + minOf(frame.millis, Long.MAX_VALUE - time)
 
-private fun validBars(bars: List<Candle>, now: Long): Boolean = bars.indices.all { i ->
+private fun validBars(bars: List<Candle>, now: Long, allowSigned: Boolean): Boolean = bars.indices.all { i ->
     val bar = bars[i]
-    bar.timeMs in 0..now && bar.low > 0 && bar.high >= maxOf(bar.open, bar.close) &&
+    bar.timeMs in 0..now && (allowSigned || bar.low > 0) && bar.high >= maxOf(bar.open, bar.close) &&
         bar.low <= minOf(bar.open, bar.close) && bar.volume?.let { it < 0 } != true &&
         (i == 0 || bars[i - 1].timeMs < bar.timeMs)
 }

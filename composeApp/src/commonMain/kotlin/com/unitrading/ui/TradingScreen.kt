@@ -98,10 +98,12 @@ private class CandleSnapshotKey(private val candles: List<Candle>) {
     override fun hashCode() = 0
 }
 private class SessionResult(val candles: List<Candle>, val notice: String?)
-private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long)
+private data class TabHistoryKey(val symbol: String, val timeframe: Timeframe, val regular: Boolean, val revision: Long,
+    val source: BrokerPlugin, val basis: Long)
 
 private class OpenChartData(val pine: ChartPineState) {
     var history: Pair<TabHistoryKey, DesktopOlderHistory>? = null
+    val recentPages = linkedMapOf<TabHistoryKey, DesktopOlderHistory>()
     val warmup = PineWarmupCache()
 
     fun release() {
@@ -1602,19 +1604,28 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                         key(request, frame) { displayedChartHistory(chartFeed, feed?.symbol ?: request, frame,
                             feed?.regular ?: regularSession, sourceMarket.revision).candles }
                     }
-                    val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision)
+                    val historyKey = TabHistoryKey(shownInstrument.symbol, shownTimeframe, regularSession, resetRevision,
+                        chartFeed, chartFeed.seriesVersion(shownInstrument.symbol))
                     val olderHistory = if (rangeBars != null) null else remember(chartData, historyKey) {
-                        chartData.history?.takeIf { it.first == historyKey }?.second
+                        chartData.history?.takeIf { it.first == historyKey }?.second ?: chartData.recentPages[historyKey]
                             ?: DesktopOlderHistory(chartFeed, shownInstrument.symbol, shownTimeframe, regularSession, scope,
                                 useCache = cacheProvider == CandleCacheProvider.TRADOVATE, writeCache = { span, bars, regular ->
                                 runtime.saveChartHistoryIfCurrent(shownInstrument.symbol, resetRevision, cacheProvider) {
-                                    chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
+                                    if (chartFeed.seriesVersion(shownInstrument.symbol) == historyKey.basis)
+                                        chartFeed.cacheHistory(shownInstrument.symbol, shownTimeframe, span, bars, regular)
                                 }
                             })
                     }
                     SideEffect {
                         if (chartData.history?.second !== olderHistory) {
-                            chartData.history?.second?.dispose()
+                            chartData.history?.let { (key, loader) ->
+                                loader.dispose()
+                                if (key.symbol.endsWith("1!") && key.basis == key.source.seriesVersion(key.symbol)) {
+                                    chartData.recentPages[key] = loader
+                                    if (chartData.recentPages.size > 8) chartData.recentPages.remove(chartData.recentPages.keys.first())
+                                }
+                            }
+                            chartData.recentPages.remove(historyKey)
                             chartData.history = olderHistory?.let { historyKey to it }
                         }
                         olderHistory?.retainDisplaced(sessionResult.candles)
@@ -1622,7 +1633,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     val shownCandles = remember(sessionResult.candles, olderHistory, olderHistory?.older) {
                         olderHistory?.displayed(sessionResult.candles) ?: sessionResult.candles
                     }
-                    val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected }?.let { it to resetRevision },
+                    val pineWarmup = rememberPineWarmup(chartFeed.takeIf { sourceMarket.connected }?.let { it to historyKey },
                         shownInstrument.symbol, shownTimeframe, regularSession, pineWarmupLimits[chartId] ?: 0, shownCandles, chartData.warmup) { frame, from, until ->
                         chartFeed.historicalRange(shownInstrument.symbol, frame, from, until)
                     }

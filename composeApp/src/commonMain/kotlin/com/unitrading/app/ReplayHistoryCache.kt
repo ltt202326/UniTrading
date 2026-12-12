@@ -182,6 +182,13 @@ internal class ReplayHistoryCache(
             return ReplayLoadedHistory(HistoricalRangeResult(emptyList()), ReplayHistoryCounts(0, 0, null))
         }
         val instrument = broker.catalog.value.instruments.firstOrNull { it.symbol == symbol }
+        if (symbol.endsWith("1!") && instrument?.isContinuous == true && broker.descriptor.id.startsWith("tradovate-")) {
+            val display = broker.historicalRange(symbol, frame, start, end)
+            progress(1, 1, 0)
+            return ReplayLoadedHistory(display.copy(warning = listOfNotNull(display.warning,
+                "按当前主力事后衔接，仅供行情展示，不代表当时已知的交易月份").joinToString("，")),
+                ReplayHistoryCounts(0, display.candles.size, display.requestStatistics))
+        }
         val priceDecimals = instrument?.priceDecimals
         val archived = if (archive != null && broker.descriptor.environment.remote && instrument?.isContinuous == true &&
             replayArchiveProduct(symbol) != null && (frame == Timeframe.M1 || frame == Timeframe.D1)) {
