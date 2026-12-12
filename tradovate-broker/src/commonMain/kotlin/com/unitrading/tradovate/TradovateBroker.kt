@@ -726,8 +726,12 @@ class TradovateBroker(
     suspend fun refreshContinuous(symbol: String, force: Boolean = false) {
         if (symbol.isUnified()) {
             val before = seriesVersion(symbol)
+            val route = continuousRoutes[symbol]
             refreshUnified(symbol, force)
-            if (before != seriesVersion(symbol)) watched.filter { it.first == symbol }.forEach { startWatch(it) }
+            val updated = continuousRoutes[symbol]
+            val changed = before != seriesVersion(symbol) || route?.spec?.tradeSymbol != updated?.spec?.tradeSymbol ||
+                (route?.validUntil == 0L && updated?.validUntil != 0L)
+            if (changed) watched.filter { it.first == symbol }.forEach { startWatch(it, forceRefresh = before > 0) }
             return
         }
         if (usesContinuousPriceMatching(symbol)) {
@@ -1214,7 +1218,8 @@ class TradovateBroker(
     private suspend fun completedDailyVolume(symbol: String, session: CompletedSession): Long =
         completedDailyData(symbol, session, requireClose = false).volume
 
-    private suspend fun completedDailyData(symbol: String, session: CompletedSession, requireClose: Boolean): DailyFingerprint = volumeSlots.withPermit {
+    private suspend fun completedDailyData(symbol: String, session: CompletedSession, requireClose: Boolean,
+        allowEmpty: Boolean = !requireClose): DailyFingerprint = volumeSlots.withPermit {
         val socket = checkNotNull(marketSocket) { "行情连接不可用" }
         check(marketReady) { "行情尚未就绪" }
         val overflow = lock.withLock { earlyChartOverflow }
@@ -1228,7 +1233,7 @@ class TradovateBroker(
         try {
             require(response.str("mode") == null || response.str("mode") == "RealTime") { "日成交量行情权限或模式不可用" }
             require(!session.refreshCompletedVolume || response.str("mode") == "RealTime") { "核实交易日历末尾需要实时日线权限" }
-            val collector = DailyVolumeHistory(session.day, allowEmpty = !requireClose && response.str("mode") == "RealTime", requireClose = requireClose)
+            val collector = DailyVolumeHistory(session.day, allowEmpty = allowEmpty && response.str("mode") == "RealTime", requireClose = requireClose)
             val key = requireNotNull(chartSubscriptionKey(response["historicalId"])) { "日成交量历史通道缺失" }
             lock.withLock {
                 require(overflow == earlyChartOverflow) { "日成交量历史包丢失，请重试" }
@@ -1280,8 +1285,26 @@ class TradovateBroker(
         val plan = plans.value[symbol]
         return buildJsonObject {
             put("symbol", symbol)
-            put("status", continuousRoutes[symbol]?.spec?.tradeSymbolStatus)
+            val route = continuousRoutes[symbol]
+            put("status", route?.spec?.tradeSymbolStatus)
+            put("nextCheckAt", route?.let { if (it.validUntil > 0) it.validUntil else it.checkedAt?.plus(60_000) })
+            put("executionAuthorized", plan != null && plan.live(now()) && market.value.tradingReady &&
+                route?.spec?.tradeSymbol == plan.main.symbol && route.productId == plan.product.id &&
+                now() < route.validUntil && contractSpecs[plan.main.id]?.symbol == plan.main.symbol &&
+                plan.main.symbol in subscribedQuotes && plan.main.symbol in realTimeQuoteSymbols && fresh(quotes[plan.main.symbol]))
             if (plan != null) {
+                put("lastCompletedDay", plan.verification.day)
+                put("calendarLastDay", plan.calendarLastDay)
+                put("publishedSessionCount", plan.publishedSessions)
+                put("nextSessionPublished", plan.publishedSessions == 3)
+                put("nextSessionConsistent", plan.effective != null)
+                put("calendarTail", plan.calendarTail)
+                put("mainVerified", plan.current(now()) && (route?.validUntil ?: 0) > now())
+                put("boundaryState", when {
+                    plan.boundary == null -> "UNVERIFIED"
+                    !plan.ready -> "OFFSET_PENDING"
+                    else -> "READY"
+                })
                 put("official", plan.product.official)
                 put("config", Json.encodeToJsonElement(ContinuousConfig.serializer(), plan))
                 put("priceScale", 1_000_000)
@@ -1320,7 +1343,8 @@ class TradovateBroker(
                 it.main in it.candidates && it.candidates.size == 3 && it.volumes.size == 3 &&
                 it.volumes.all { n -> n >= 0 } && it.volumes.max() > 0 && it.volumes.count { n -> n == it.volumes.max() } == 1 &&
                 it.volumes[it.candidates.indexOf(it.main)] == it.volumes.max() && it.validUntil <= it.main.safeUntil &&
-                it.verification.close <= it.checkedAt && it.checkedAt < it.validUntil && it.validUntil <= it.effective.close &&
+                it.validCalendar() && it.main.id > 0 && it.candidates.map { c -> c.id }.distinct().size == 3 &&
+                it.main.symbol != it.product.official && it.boundary?.let { d -> d.close <= it.verification.close } != false &&
                 (it.offset == null || it.ready && it.reference!! < it.boundary!!.day &&
                     checkedAdd(it.officialClose!!, it.offset) == it.mainClose)
         }
@@ -1328,6 +1352,21 @@ class TradovateBroker(
     catch (_: Exception) { null }
 
     private suspend fun unifiedLock(alias: String) = lock.withLock { continuousLocks.getOrPut(alias) { Mutex() } }
+
+    private fun ContinuousConfig.routeStatus(): String = when {
+        calendarTail -> if (publishedSessions == 3) "时段不一致 · 只读" else "时段待核实 · 只读"
+        !live(now()) -> "休市 · 只读"
+        else -> issue ?: "上一完整交易日成交量确认"
+    }
+
+    // An event wakes the existing watch loop. It can never grant trading permissions.
+    private fun calendarChanged(alias: String) {
+        val route = continuousRoutes[alias] ?: return
+        if (route.validUntil <= 0) return
+        continuousRoutes = continuousRoutes + (alias to route.copy(checkedAt = null, validUntil = 0,
+            spec = route.spec.copy(tradeSymbol = null, tradeSymbolStatus = "交易时段复核中 · 只读")))
+        rebuild()
+    }
 
     private suspend fun refreshUnified(alias: String, force: Boolean) {
         val socket = marketSocket ?: return
@@ -1348,8 +1387,11 @@ class TradovateBroker(
                 require(spec.symbol == alias)
                 val raw = rawSources
                 val next = if (previous != null && previous.current(now()) && previous.product == spec &&
-                    (!force || previous.boundary != null)) previous else withTimeout(65_000) {
-                    MainContractResolver({ path -> rest("GET", path) }) { name, start, end ->
+                    !previous.calendarTail && (!force || previous.boundary != null) &&
+                    (route.validUntil > now() || (route.checkedAt == null && plans.value[alias] == null))) previous else withTimeout(65_000) {
+                    MainContractResolver({ path -> rest("GET", path) }, { name, session ->
+                        completedDailyData(name, session, requireClose = false, allowEmpty = false).volume
+                    }) { name, start, end ->
                         // Evidence always comes from completed DailyBars, never from an intraday estimate.
                         val bars = limitedRange(name, Timeframe.D1, start, end).candles
                         rawId(name)?.let { raw.save(it, Timeframe.D1, bars, CandleHistorySpan(start, end)) }
@@ -1404,26 +1446,33 @@ class TradovateBroker(
                         wakePreload()
                     }
                     plans.update { it + (alias to confirmed) }
-                    val shown = actual.copy(symbol = alias, category = "连续期货", isContinuous = true, tradeSymbol = main.symbol,
-                        quoteSymbol = main.symbol, tradeSymbolStatus = confirmed.issue ?: "上一完整交易日成交量确认")
-                    continuousRoutes = continuousRoutes + (alias to ContinuousRoute(id, shown, now(), confirmed.validUntil))
+                    val shown = actual.copy(symbol = alias, category = "连续期货", isContinuous = true,
+                        tradeSymbol = main.symbol.takeIf { confirmed.live(now()) },
+                        quoteSymbol = main.symbol, tradeSymbolStatus = confirmed.routeStatus())
+                    continuousRoutes = continuousRoutes + (alias to ContinuousRoute(id, shown, now(), confirmed.refreshAt))
+                    if (problem.startsWith("$alias · ")) problem = ""
                     rebuild()
                 }
                 if (previous != confirmed) savePlan(confirmed)
             } catch (cancel: CancellationException) {
                 if (cancel !is TimeoutCancellationException) throw cancel
-                denyUnified(alias, "日行情核实超时，请重试")
+                denyUnified(alias, previous, "日行情核实超时，请重试")
             } catch (error: Exception) {
                 val reason = error.message?.takeIf { message -> message.length < 54 && message.all { it in '一'..'龥' || it.isDigit() || it == '，' } }
-                denyUnified(alias, reason ?: "产品、月份、交易日历或日行情未核实")
+                denyUnified(alias, previous, reason ?: "产品、月份、交易日历或日行情未核实")
             }
         }
     }
 
-    private suspend fun denyUnified(alias: String, message: String) = lock.withLock {
+    private suspend fun denyUnified(alias: String, previous: ContinuousConfig?, message: String) = lock.withLock {
         val route = continuousRoutes[alias] ?: return@withLock
+        val last = previous?.takeIf { it.product.id == route.productId && it.environment == rawEnvironment &&
+            it.product.symbol == alias && it.product.tick == route.spec.tickSize && it.checkedAt <= now() }
+        if (last != null) plans.update { it + (alias to last) }
+        val quote = last?.main?.takeIf { contractSpecs[it.id]?.symbol == it.symbol }?.symbol
         continuousRoutes = continuousRoutes + (alias to route.copy(checkedAt = now(), validUntil = 0,
-            spec = route.spec.copy(tradeSymbol = null, quoteSymbol = null, tradeSymbolStatus = message)))
+            spec = route.spec.copy(tradeSymbol = null, quoteSymbol = quote,
+                tradeSymbolStatus = if (quote == null) message else "主力未核实 · 只读 · $message")))
         problem = "$alias · $message"
         rebuild()
     }
@@ -1449,7 +1498,8 @@ class TradovateBroker(
     private suspend fun planFor(symbol: String, frame: Timeframe, from: Long): ContinuousConfig {
         refreshUnified(symbol, false)
         return unifiedLock(symbol).withLock {
-            val c = requireNotNull(plans.value[symbol]?.takeIf { it.current(now()) && continuousRoutes[symbol]?.productId == it.product.id }) { "当前主力未核实" }
+            val c = requireNotNull(plans.value[symbol]?.takeIf { it.current(now()) && continuousRoutes[symbol]?.productId == it.product.id &&
+                (continuousRoutes[symbol]?.validUntil ?: 0) > now() }) { "当前主力未核实" }
             if (c.ready || c.boundary == null || from >= c.cut(frame)) return@withLock c
             val raw = rawSources
             val result = try { verifyCloses(c, raw, false) }
@@ -1462,7 +1512,7 @@ class TradovateBroker(
                 plans.update { it + (symbol to result) }
                 val route = continuousRoutes.getValue(symbol)
                 continuousRoutes = continuousRoutes + (symbol to route.copy(spec = route.spec.copy(
-                    tradeSymbolStatus = result.issue ?: "成交量与日收盘价差已确认")))
+                    tradeSymbolStatus = result.routeStatus())))
                 rebuild()
             }
             if (result.ready) savePlan(result)
@@ -1505,32 +1555,35 @@ class TradovateBroker(
         val socket = marketSocket ?: return
         if (symbol !in continuousRoutes) searchInstruments(symbol)
         refreshUnified(symbol, false)
-        val c = plans.value[symbol]?.takeIf { it.current(now()) } ?: return
+        val c = plans.value[symbol]?.takeIf { continuousRoutes[symbol]?.productId == it.product.id } ?: return
         val version = c.version
         val key = symbol to frame
         val capacity = chartCacheCapacity.coerceIn(6_000, 50_000)
         val sourceFrame = if (frame.isDaily) Timeframe.D1 else frame
         fun valid() = !stopped && marketSocket === socket && series in watched && owner.isActive &&
-            plans.value[symbol]?.version == version && c.current(now())
+            plans.value[symbol]?.version == version
         val cached = history[key]?.takeIf { it.isNotEmpty() } ?: derivedCache(c, false).read(key, now())
         lock.withLock {
             if (!valid()) return
-            if (!forceRefresh && charts.values.any { it.page.series == series && it.page.basis == version && !it.page.load.failed }) return
+            if (!forceRefresh && c.live(now()) && charts.values.any { it.page.series == series && it.page.basis == version && !it.page.load.failed }) return
             if (cached.isNotEmpty()) { history = history + (key to cached); publish() }
             val inactive = history.keys.filter { it.first.isUnified() && it !in watched }
             if (inactive.size > 16) history = history - inactive.dropLast(16).toSet()
         }
-        syncQuoteSubscriptions(socket)
+        val live = c.live(now()) && continuousRoutes[symbol]?.spec?.tradeSymbol == c.main.symbol
+        if (live) syncWatchQuotes() else scope.launch { syncWatchQuotes() }
         chartWatchLock.withLock {
             if (!valid()) return
             withContext(NonCancellable) {
                 cancelCharts(socket, series = series)
-                if (valid()) requestChart(socket, ChartPage(series, ChartLoad(emptyList()), now(), liveOnly = true,
+                if (live && valid()) requestChart(socket, ChartPage(series, ChartLoad(emptyList()), now(), liveOnly = true,
                     historyOnly = false, sourceSymbol = c.main.symbol, basis = version),
                     buildJsonObject { put("asMuchAsElements", 1) }, owner)
             }
         }
-        var before = now()
+        if (!c.current(now()) || (continuousRoutes[symbol]?.validUntil ?: 0) <= now()) return
+        // A weekend can exceed the entire first intraday window.
+        var before = if (live) now() else minOf(now(), if (frame.isDaily) c.verification.stamp + DAY_MS_FUTURES else c.verification.close)
         var first = cached.isEmpty()
         var count = cached.size
         val floor = chartHistoryFloor(frame, before, CHART_BARS)
@@ -1540,7 +1593,7 @@ class TradovateBroker(
             val need = if (first) INITIAL_VISIBLE_BARS else (CHART_BARS - count).coerceAtLeast(1)
             val span = minOf(180 * DAY_MS_FUTURES, frame.millis * need * if (page <= 1) 1L else 2L)
             var start = if (page == 0 && gap != null) maxOf(floor, gap) else maxOf(floor, before - span)
-            if (first && start < c.cut(sourceFrame) && before > c.cut(sourceFrame)) start = c.cut(sourceFrame)
+            if (c.boundary == null || first && before > c.cut(sourceFrame)) start = maxOf(start, c.cut(sourceFrame))
             if (frame.isDaily && frame != Timeframe.D1) start = dailyBucket(start / DAY_MS_FUTURES * DAY_MS_FUTURES, frame)
             else if (start != gap && start != c.cut(sourceFrame)) start -= start % frame.millis
             if (start >= before) break
@@ -1561,7 +1614,8 @@ class TradovateBroker(
                 plans.value[symbol]?.takeIf { it.version == version }?.let { snapshot ->
                     derivedCache(snapshot, false).saveRange(key, response.candles, CandleHistorySpan(start, before), now())
                 }
-            if (!response.cacheable || count >= CHART_BARS || start <= floor || (page >= 2 && response.candles.isEmpty())) break
+            if (!response.cacheable || count >= CHART_BARS || start <= floor ||
+                (c.boundary == null && start <= c.cut(sourceFrame)) || (page >= 2 && response.candles.isEmpty())) break
             first = false
             before = if (page == 0 && gap != null) cached.first().timeMs else start
         }
@@ -1770,6 +1824,11 @@ class TradovateBroker(
         if (frame.str("e") != "props") return
         val data = frame["d"] as? JsonObject ?: return
         lock.withLock {
+            if (data.str("entityType") == "tradingSession") {
+                val maturity = (data["entity"] as? JsonObject)?.long("contractMaturityId") ?: return
+                plans.value.forEach { (alias, c) -> if (c.candidates.any { it.maturityId == maturity }) calendarChanged(alias) }
+                return
+            }
             if (synchronizing) {
                 if (queuedEvents.size >= 10_000) throw TradovateRemoteException(0, "账户同步事件过多")
                 queuedEvents.add(data)
@@ -1809,7 +1868,7 @@ class TradovateBroker(
     override suspend fun cachedHistory(symbol: String, timeframe: Timeframe, regular: Boolean): CachedCandleHistory =
         withContext(Dispatchers.Default) {
             if (symbol.isUnified()) {
-                val plan = plans.value[symbol]?.takeIf { it.current(now()) } ?: return@withContext CachedCandleHistory()
+                val plan = plans.value[symbol]?.takeIf { it.product.id == continuousRoutes[symbol]?.productId } ?: return@withContext CachedCandleHistory()
                 return@withContext derivedCache(plan, regular).history(symbol to timeframe, now())
             }
             if (!regular) rawId(symbol)?.let { key ->
@@ -3046,6 +3105,13 @@ class TradovateBroker(
                 val next = QuoteSides(incomingBid ?: previous?.bid, incomingAsk ?: previous?.ask, time, bidTime, askTime,
                     incomingTrade ?: previous?.lastTrade, incomingSettlement ?: previous?.settlement)
                 quoteSides[spec.symbol] = next
+                if (now() - time in -5_000..15_000 && (previous == null || time - previous.time > 15_000) &&
+                    (incomingBid != null || incomingAsk != null || incomingTrade != null)) {
+                    val alias = spec.futures?.productCode + "1!"
+                    val plan = plans.value[alias]
+                    if (plan != null && plan.calendarTail && plan.main.symbol == spec.symbol && time > plan.verification.close)
+                        calendarChanged(alias)
+                }
                 // A fresh trade on the verified execution contract is evidence of market activity, not a replacement
                 // for a continuous candle. Recover only a stalled subscription; never synthesize bars from quotes.
                 if (incomingTrade != null && now() - time in -5_000..5_000) recoverStalledContinuousCharts(spec.symbol, time)
@@ -3134,7 +3200,8 @@ class TradovateBroker(
         val incoming = chartBars(chart)
         if (page.basis != null) {
             val plan = plans.value[key.first] ?: return
-            if (key !in watched || plan.version != page.basis || page.sourceSymbol != plan.main.symbol || !plan.current(now())) return
+            if (key !in watched || plan.version != page.basis || page.sourceSymbol != plan.main.symbol ||
+                !plan.live(now()) || continuousRoutes[key.first]?.spec?.tradeSymbol != plan.main.symbol) return
             val current = incoming.filter { it.timeMs >= plan.cut(key.second) }
             if (current.isEmpty()) return
             if (key.second.isDaily && key.second != Timeframe.D1) {

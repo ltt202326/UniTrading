@@ -262,6 +262,7 @@ internal fun watchSubtitle(instrument: Instrument): String {
     if (!instrument.isContinuous) return instrument.name
     val contract = instrument.executionSymbol ?: instrument.quoteSymbol ?: return "连续 · ${instrument.executionLabel}"
     return "连续 · $contract" + when {
+        instrument.symbol.endsWith("1!") && instrument.executionSymbol == null -> " · ${instrument.executionLabel}"
         instrument.symbol.endsWith("1!") && instrument.tradeSymbolStatus?.contains("未核实") == true -> " · ${instrument.tradeSymbolStatus}"
         instrument.tradeSymbolStatus == "手动绑定" -> " · 手动绑定"
         instrument.executionSymbol != null -> ""
@@ -269,6 +270,16 @@ internal fun watchSubtitle(instrument: Instrument): String {
         instrument.tradeSymbolStatus?.startsWith("收盘价匹配") == true -> ""
         else -> " · 待确认"
     }
+}
+
+internal fun watchQuoteTime(instrument: Instrument, quote: Quote?, state: MarketSessionState): String? {
+    if (instrument.symbol.endsWith("1!") && instrument.isContinuous && instrument.executionSymbol == null) {
+        val status = if (state == MarketSessionState.CLOSED) "休市" else "只读"
+        return if (quote == null) status else "$status · 非实时"
+    }
+    if (quote == null) return "等待报价"
+    return if (state == MarketSessionState.OPEN && instrument.tradeSymbolStatus?.startsWith("收盘价匹配") != true)
+        quoteTime(quote.timeMs) else null
 }
 
 /** Daily change uses the latest trade versus the settlement reference supplied by the broker. */
@@ -347,8 +358,7 @@ internal fun MarketQuoteRow(
                 }, color = when { dailyDirection > 0 -> colors.UpText; dailyDirection < 0 -> colors.DownText; else -> colors.Muted },
                     style = type.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             } }
-            val isClosedReference = instrument.tradeSymbolStatus?.startsWith("收盘价匹配") == true
-            val time = if (quote == null) "等待报价" else if (sessionState == MarketSessionState.OPEN && !isClosedReference) quoteTime(quote.timeMs) else null
+            val time = watchQuoteTime(instrument, quote, sessionState)
             val spread = "点差 ${quoteSpread(quote, instrument)} tick"
             if (stacked) {
                 symbol(Modifier.fillMaxWidth())

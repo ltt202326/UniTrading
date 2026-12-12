@@ -83,17 +83,32 @@ internal data class Comparison(val day: Long, val previous: Long, val current: L
 @Serializable
 internal data class ContinuousConfig(
     val product: ProductSpec, val environment: String, val candidates: List<DatedFuture>, val volumes: List<Long>,
-    val main: DatedFuture, val previous: DatedFuture?, val verification: TradingDay, val effective: TradingDay,
+    val main: DatedFuture, val previous: DatedFuture?, val verification: TradingDay, val effective: TradingDay?,
     val validUntil: Long, val checkedAt: Long, val comparisons: List<Comparison> = emptyList(),
     val boundary: TradingDay? = null, val reference: Long? = null, val officialClose: Long? = null,
     val mainClose: Long? = null, val offset: Long? = null, val officialVersion: Long = 1, val version: Long = 1,
     val issue: String? = null, val window: List<Long> = emptyList(),
+    val calendarLastDay: Long = effective?.day ?: verification.day,
+    val publishedSessions: Int = if (effective == null) 0 else 3,
 ) {
     val ready get() = boundary != null && offset != null && reference != null
-    fun current(time: Long) = time in checkedAt until validUntil
-    fun cut(frame: Timeframe): Long = (boundary ?: effective).let { if (frame.isDaily) it.stamp else it.open }
+    val calendarTail get() = effective == null
+    val refreshAt get() = effective?.open?.takeIf { it > checkedAt } ?: validUntil
+    fun current(time: Long) = time in checkedAt until refreshAt
+    fun live(time: Long) = current(time) && effective != null && time in effective.open until effective.close
+    fun validCalendar(): Boolean {
+        if (verification.open >= verification.close || verification.close > checkedAt || checkedAt >= validUntil ||
+            validUntil > candidates.minOf { it.expiry } || calendarLastDay < verification.day) return false
+        val next = effective ?: return publishedSessions in 0..3 &&
+            validUntil <= checkedAdd(verification.close, MAX_CALENDAR_TAIL_AGE_MS)
+        return publishedSessions == 3 && next.day > verification.day && next.day <= calendarLastDay &&
+            verification.close <= next.open && next.open < next.close && validUntil <= next.close
+    }
+    // Without a crossover, only show the confirmed month's own bars from the evidence session.
+    // This is a display floor, never an inferred roll date or live session.
+    fun cut(frame: Timeframe): Long = (boundary ?: verification).let { if (frame.isDaily) it.stamp else it.open }
     fun executionId(symbol: String, time: Long): Long {
-        require(current(time) && symbol == main.symbol && time < main.safeUntil && main.id > 0 &&
+        require(live(time) && symbol == main.symbol && time < main.safeUntil && main.id > 0 &&
             main.symbol != product.official && main in candidates && candidates.count { it.id == main.id } == 1) {
             "主力身份已过期、合约已切换或进入交割限制期"
         }
@@ -104,7 +119,11 @@ internal data class ContinuousConfig(
 internal typealias DirectoryRead = suspend (String) -> JsonElement
 internal typealias DailyRead = suspend (String, Long, Long) -> List<Candle>
 
-internal class MainContractResolver(private val read: DirectoryRead, private val daily: DailyRead) {
+internal class MainContractResolver(
+    private val read: DirectoryRead,
+    private val tailVolume: suspend (String, CompletedSession) -> Long,
+    private val daily: DailyRead,
+) {
     suspend fun resolve(spec: ProductSpec, env: String, now: Long, old: ContinuousConfig?): ContinuousConfig {
         val listed = read("contractMaturity/deps?masterid=${spec.id}").jsonArray.map { it.jsonObject }
         val normal = listed.filter {
@@ -142,18 +161,24 @@ internal class MainContractResolver(private val read: DirectoryRead, private val
         val calendar = read("tradingSession/ldeps?masterids=${three.joinToString(",") { it.maturityId.toString() }}")
             .jsonArray.map { it.jsonObject }
         val sessions = three.map { contract -> tradingDays(calendar, contract.maturityId) }
-        val completed = sessions.map { days -> requireNotNull(days.lastOrNull { it.close <= now }) { "缺少上一完整交易日" } }.distinct().singleOrNull()
-        val verified = requireNotNull(completed) { "候选交易日不一致" }
-        val live = requireNotNull(sessions.map { days -> days.firstOrNull { it.close > now } }.distinct().singleOrNull()) {
-            "缺少下一有效交易时段"
+        val completed = three.map { completedSession(calendar, it.maturityId, now) }
+        val verified = requireNotNull(completed.map { TradingDay(it.day, it.start, it.end) }.distinct().singleOrNull()) {
+            "候选交易日不一致"
         }
-        require(verified.close <= live.open && live.day > verified.day && now - verified.close <= 7 * DAY_MS_FUTURES) { "交易日历已失效" }
-        val counts = coroutineScope { three.map { c -> async {
-            volume(daily(c.symbol, verified.stamp, minOf(now, verified.stamp + DAY_MS_FUTURES)), verified)
+        val upcoming = sessions.map { days -> days.firstOrNull { it.close > now } }
+        val live = upcoming.distinct().singleOrNull()
+        val deadline = if (live == null) minOf(completed.minOf { it.validUntil },
+            checkedAdd(verified.close, MAX_CALENDAR_TAIL_AGE_MS)) else live.close
+        require(now < deadline && now - verified.close <= 7 * DAY_MS_FUTURES) { "交易日历已失效" }
+        // Missing or conflicting next sessions require the same fresh evidence for all three.
+        val counts = coroutineScope { three.mapIndexed { index, c -> async {
+            if (live == null) tailVolume(c.symbol, completed[index].copy(refreshCompletedVolume = true))
+            else volume(daily(c.symbol, verified.stamp, minOf(now, verified.stamp + DAY_MS_FUTURES)), verified)
         } }.awaitAll() }
+        require(counts.all { it >= 0 }) { "日成交量无效" }
         val maximum = counts.max()
         val winner = requireNotNull(three.singleOrNull { maximum > 0 && counts[three.indexOf(it)] == maximum }) { "成交量并列或无有效交易" }
-        require(winner.safeUntil > now && winner.safeUntil > live.open) { "主力进入交割风险期" }
+        require(winner.safeUntil > now && (live == null || winner.safeUntil > live.open)) { "主力进入交割风险期" }
         val previous = if (winner != three.first()) three[three.indexOf(winner) - 1] else prior?.let { row ->
             try { dated(row, contracts) } catch (_: IllegalArgumentException) { null }
         }
@@ -162,15 +187,23 @@ internal class MainContractResolver(private val read: DirectoryRead, private val
             require(winner.ym == spec.adjacent(old.main.ym, 1)) { "反向或跨月切换未核实" }
         }
         if (old != null && old.main.id != winner.id && winner.ym <= old.main.ym) error("主力反向切换或身份冲突")
-        val until = minOf(live.close, three.minOf { it.expiry }, winner.safeUntil)
+        val publishedOpen = upcoming.filterNotNull().map { it.open }.filter { it > now }.minOrNull()
+        val until = minOf(deadline, three.minOf { it.expiry }, winner.safeUntil,
+            if (live == null) publishedOpen ?: deadline else deadline)
+        val lastDay = sessions.minOf { it.last().day }
+        val published = upcoming.count { it != null }
         if (same && old != null && old.boundary != null) return old.copy(candidates = three, volumes = counts,
-            verification = verified, effective = live, checkedAt = now, validUntil = until)
+            verification = verified, effective = live, checkedAt = now, validUntil = until,
+            calendarLastDay = lastDay, publishedSessions = published)
         val base = ContinuousConfig(spec, env, three, counts, winner, previous, verified, live, until, now,
+            calendarLastDay = lastDay, publishedSessions = published,
             version = (old?.version ?: 0) + 1, officialVersion = if (old == null) 1 else old.officialVersion + if (same) 0 else 1)
-        return try {
+        val resolved = try {
             val predecessor = previous ?: recoverPrevious(spec, priorYM, ::dated)
             require(predecessor.id !in listOf(winner.id) && predecessor.ym == spec.adjacent(winner.ym, -1))
-            val activeDays = sessions[three.indexOf(winner)]
+            // Another maturity of this product can already carry the reference week's schedule.
+            // Only extend through published days, and reject conflicting overlapping records.
+            val activeDays = sessions.maxBy { it.last().day }
             val dates = if (activeDays.count { it.day <= predecessor.referenceDate } >= 15 || predecessor in three) activeDays else {
                 // Some directories provide the earlier sessions on the preceding maturity only.
                 val earlier = read("tradingSession/ldeps?masterids=${predecessor.maturityId}").jsonArray.map { it.jsonObject }
@@ -182,6 +215,11 @@ internal class MainContractResolver(private val read: DirectoryRead, private val
             val comparison = dates.filter { it.day <= predecessor.referenceDate }.takeLast(15)
             require(comparison.size == 15 && predecessor.referenceDate <= dates.last().day &&
                 dailyBarTimestamp(predecessor.referenceDate) - comparison.last().stamp < 7 * DAY_MS_FUTURES) { "交割参考日前的15个交易日未核实" }
+            for (calendarDays in sessions) {
+                val common = comparison.first().day..predecessor.referenceDate
+                require(calendarDays.filter { it.day in common } ==
+                    comparison.filter { it.day in calendarDays.first().day..calendarDays.last().day }) { "交易日历不一致" }
+            }
             val done = comparison.filter { it.close <= now }
             require(done.isNotEmpty()) { "核实窗口尚未开始" }
             val (a, b) = coroutineScope {
@@ -202,6 +240,8 @@ internal class MainContractResolver(private val read: DirectoryRead, private val
             }
             base.copy(issue = "历史分界未核实，$detail")
         }
+        return if (same && old != null && resolved.boundary == null && old.verification == verified)
+            resolved.copy(version = old.version) else resolved
     }
 
     private suspend fun recoverPrevious(spec: ProductSpec, ym: Int, dated: (JsonObject, List<JsonObject>) -> DatedFuture): DatedFuture {

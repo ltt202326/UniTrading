@@ -53,6 +53,12 @@ internal fun scheduledCmeClosed(symbol: String, nowMs: Long): Boolean? {
 internal fun marketSessionState(instrument: Instrument, quote: Quote?, connected: Boolean, nowMs: Long, connectedAtMs: Long): MarketSessionState {
     if (!connected) return MarketSessionState.DISCONNECTED
     if (nowMs <= 0) return MarketSessionState.WAITING
+    if (instrument.isContinuous && instrument.symbol.endsWith("1!") && instrument.executionSymbol == null) {
+        if (instrument.tradeSymbolStatus?.startsWith("休市") == true ||
+            scheduledCmeClosed(instrument.priceSymbol ?: instrument.symbol.dropLast(2), nowMs) == true)
+            return MarketSessionState.CLOSED
+        return MarketSessionState.WAITING
+    }
     val age = quote?.let { nowMs - it.timeMs }
     if (quote != null && quote.bid > 0 && quote.ask >= quote.bid && age != null && age in -5_000L..15_000L)
         return MarketSessionState.OPEN

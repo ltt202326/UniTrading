@@ -21,7 +21,7 @@ internal data class CompletedSession(
 internal data class VolumeLeader(val contract: JsonObject, val maturity: JsonObject, val session: CompletedSession, val volume: Long)
 
 // Publication gaps are allowed only with fresh daily-history evidence, and never indefinitely.
-private const val MAX_CALENDAR_TAIL_AGE_MS = 72 * 60 * 60 * 1000L
+internal const val MAX_CALENDAR_TAIL_AGE_MS = 72 * 60 * 60 * 1000L
 // A newer session cannot both start and complete between two checks this far apart.
 internal const val CALENDAR_TAIL_REFRESH_MS = 15 * 60_000L
 private const val MAX_CACHED_VOLUMES = 2_000

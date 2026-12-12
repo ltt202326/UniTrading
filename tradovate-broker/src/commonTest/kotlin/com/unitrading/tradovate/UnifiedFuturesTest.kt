@@ -46,26 +46,39 @@ private class Exchange(val root: String = "MES", months: String = "HMUZ") {
                 "startTime":"${instant(t-3600000)}","endTime":"${instant(t+close*3600000)}"}""")
         } })
     }
+    var calendar: JsonArray? = null
+    fun through(lastDay: Long, ids: LongRange = 299L..303L) {
+        calendar = JsonArray(sessions.filter {
+            it.jsonObject.long("contractMaturityId") !in ids ||
+                timestamp(it.jsonObject.str("endTime")!!)!! < stamp(lastDay) + DAY
+        })
+    }
     fun directory(path: String): JsonElement? = when (path.substringBefore('?')) {
         "exchange/item" -> obj("""{"id":7,"name":"Test"}""")
         "contractMaturity/deps" -> maturities
         "contract/ldeps" -> contracts
-        "tradingSession/ldeps" -> sessions
+        "tradingSession/ldeps" -> calendar ?: sessions
         else -> null
     }
     var crossover = days.last { it <= stamp(yms.first()*100L+14) }
     var missing: String? = null
     var tie = false
+    var rollDay = stamp(20261211)
     fun count(symbol: String, t: Long): Long? = when {
         missing == symbol -> null
         tie -> 1
         symbol == names[0] -> 100
         symbol == names[1] -> if (t < crossover) 100 else 200
-        symbol == names[2] && t >= stamp(20261211) -> 300
+        symbol == names[2] && t >= rollDay -> 300
         else -> 10
     }
     val calls = mutableListOf<Triple<String, Long, Long>>()
-    suspend fun resolve(old: ContinuousConfig? = null) = MainContractResolver({ directory(it) ?: error(it) }) { name, start, end ->
+    suspend fun resolve(old: ContinuousConfig? = null) = MainContractResolver({ directory(it) ?: error(it) }, { name, session ->
+        assertTrue(session.refreshCompletedVolume)
+        val t = stamp(session.day)
+        calls += Triple(name, t, t + DAY)
+        requireNotNull(count(name, t))
+    }) { name, start, end ->
         calls += Triple(name, start, end)
         days.filter { it in start until end }.map { bar(it, 100, count(name, it)) }
     }.resolve(spec, "demo", now, old)
@@ -85,7 +98,7 @@ class UnifiedFuturesTest {
                 assertEquals(e.names[1], c.main.symbol)
                 assertEquals(e.names[0], c.previous?.symbol)
                 assertEquals(20261207, c.verification.day)
-                assertEquals(20261208, c.effective.day)
+                assertEquals(20261208, assertNotNull(c.effective).day)
                 assertEquals(e.crossover, c.boundary?.stamp, root)
                 assertEquals(15, c.comparisons.size)
                 assertEquals(e.days.filter { it <= stamp(e.yms[0]*100L+18) }.takeLast(15), c.window.map(::stamp))
@@ -111,7 +124,7 @@ class UnifiedFuturesTest {
         e.calls.clear()
         val next = e.resolve(first)
         assertEquals(20261211, next.boundary?.day)
-        assertEquals(20261214, next.effective.day)
+        assertEquals(20261214, assertNotNull(next.effective).day)
         assertEquals(20261218, next.window.last())
         assertTrue(next.comparisons.size < 15 && next.comparisons.last().day == 20261211L)
         assertTrue(e.calls.all { it.third <= e.now })
@@ -263,6 +276,11 @@ class UnifiedFuturesTest {
         var batch = 500
         var failOfficial = false
         val sizes = mutableListOf<Int>()
+        val dailyRanges = mutableListOf<Triple<String, Long, Long>>()
+        var mode = "RealTime"
+        var incomplete = false
+        var emptyBar = false
+        var noLiveId = false
         var oldLive = 0
         var next = 8000
         override suspend fun request(hosts: TradovateHosts, token: String, method: String, path: String, body: JsonObject?): JsonElement {
@@ -277,14 +295,18 @@ class UnifiedFuturesTest {
             return object : TradovateWireSocket by parent {
                 override suspend fun send(text: String) {
                     val route = text.substringBefore('\n')
+                    if (route == "md/subscribequote") {
+                        val id = text.lines()[1]
+                        return delegate.market.queue.send("""a[{"i":$id,"s":200,"d":{"mode":"RealTime"}}]""")
+                    }
                     if (route !in listOf("md/getChart","md/cancelChart")) return parent.send(text)
                     val request = text.split('\n')[1]
                     suspend fun sendPacket(s: String) = delegate.market.queue.send("a[$s]")
                     if (route == "md/cancelChart") return sendPacket("""{"i":$request,"s":200,"d":{}}""")
                     val body = obj(text.substringAfter("\n\n"))
                     val symbol = body.str("symbol")!!
-                    check(symbol in e.names || symbol == "@MES")
-                    if (symbol == "@MES") {
+                    check(symbol in e.names || symbol == e.spec.official)
+                    if (symbol == e.spec.official) {
                         official++
                         if (failOfficial) return sendPacket("""{"i":$request,"s":500,"d":{}}""")
                     }
@@ -292,7 +314,7 @@ class UnifiedFuturesTest {
                     val desc = body.getValue("chartDescription").jsonObject
                     val id = next++
                     val live = next++
-                    sendPacket("""{"i":$request,"s":200,"d":{"historicalId":$id,"realtimeId":$live,"mode":"RealTime"}}""")
+                    sendPacket("""{"i":$request,"s":200,"d":{"historicalId":$id,"realtimeId":${if (noLiveId) "null" else live},"mode":"$mode"}}""")
                     if ("asMuchAsElements" in range) {
                         if (oldLive == 0) oldLive = live
                         return sendPacket("""{"e":"chart","d":{"charts":[{"id":$id,"eoh":true}]}}""")
@@ -302,7 +324,8 @@ class UnifiedFuturesTest {
                     val isDaily = desc.str("underlyingType") == "DailyBar"
                     val ticks = if (isDaily) {
                         daily++
-                        e.days.filter { it in start..last }
+                        dailyRanges += Triple(symbol, start, last)
+                        if (emptyBar) emptyList() else e.days.filter { it in start..last }
                     } else {
                         minutes++
                         val step = desc.long("elementSize")!!*60000
@@ -310,8 +333,8 @@ class UnifiedFuturesTest {
                         (end downTo start step step).take(batch).reversed().also { sizes.add(it.size) }
                     }
                     val p = when {
-                        symbol == "@MES" -> 100
-                        symbol == "MESH7" -> 160
+                        symbol == e.spec.official -> 100
+                        symbol == e.names[2] -> 160
                         isDaily -> 150
                         else -> 155
                     }
@@ -319,21 +342,302 @@ class UnifiedFuturesTest {
                         val volume = if (isDaily) e.count(symbol,it) else 10
                         """{"timestamp":"${instant(it)}","open":$p,"high":${p+2},"low":${p-2},"close":${p+1},"upVolume":$volume,"downVolume":0}"""
                     }
-                    sendPacket("""{"e":"chart","d":{"charts":[{"id":$id,"bars":[$bars],"eoh":true}]}}""")
+                    sendPacket("""{"e":"chart","d":{"charts":[{"id":$id,"bars":[$bars],"eoh":${!incomplete}}]}}""")
                 }
             }
         }
         override fun close() = delegate.close()
     }
 
-    private suspend fun TestScope.broker(wire: Wire, store: MemoryDisk): TradovateBroker {
+    private suspend fun TestScope.broker(wire: Wire, store: MemoryDisk, resolve: Boolean = true): TradovateBroker {
         val session = TradovateSession(TradovateEnvironment.DEMO,"mock-futures-session-000000000",null,42,"test",4102444800000)
         val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]))
         return TradovateBroker(session,wire,scope,now = { wire.e.now },candleCacheStore = store).also {
             it.connect()
             runCurrent()
-            it.refreshContinuous("MES1!")
-            assertTrue(it.seriesVersion("MES1!") > 0, it.continuousDiagnostics("MES1!")?.take(180))
+            if (resolve) {
+                val symbol = wire.e.spec.symbol
+                it.refreshContinuous(symbol)
+                assertTrue(it.seriesVersion(symbol) > 0, it.continuousDiagnostics(symbol)?.take(180))
+            }
+        }
+    }
+
+    private val fridayClose = stamp(20261211) + 22 * 3600000
+    private val saturday = Instant.parse("2026-12-12T15:51:00Z").toEpochMilliseconds()
+    private val sundayOpen = stamp(20261214) - 3600000
+    private fun weekend(root: String = "ES") = Exchange(root, MONTH_CODES).apply {
+        now = saturday
+        through(20261211)
+    }
+
+    @Test fun weekendTailUsesFridayForThreeMonthsAcrossProductsAndHasAHardDeadline() = runTest {
+        for (root in listOf("ES", "MES", "NQ", "MNQ", "GC", "CL", "ZB", "6E", "ZC")) {
+            val e = weekend(root)
+            for (time in listOf(fridayClose, saturday, sundayOpen - 1, sundayOpen)) {
+                e.calls.clear()
+                e.now = time
+                val c = e.resolve()
+                assertEquals(e.names.subList(1,4).map { Triple(it, stamp(20261211), stamp(20261212)) }, e.calls)
+                assertEquals(listOf(200L,300L,10L), c.volumes)
+                assertEquals(e.names[2], c.main.symbol)
+                assertEquals(20261211, c.verification.day)
+                assertEquals(fridayClose + 72 * 3600000, c.refreshAt)
+                assertTrue(c.validCalendar())
+                assertNull(c.effective)
+                assertNull(c.boundary)
+                assertNull(c.offset)
+                assertTrue(c.window.isEmpty())
+                assertFails { c.executionId(c.main.symbol, time) }
+                assertFalse(c.copy(validUntil = c.validUntil + 1).validCalendar())
+            }
+        }
+        val e = weekend()
+        e.now = fridayClose + 72 * 3600000
+        assertFails { e.resolve() }
+        assertTrue(e.calls.isEmpty())
+    }
+
+    @Test fun partialAndDisagreeingNextDaysAreDisplayOnlyButPreviousMustAgree() = runTest {
+        val e = weekend()
+        e.through(20261211,301L..301L)
+        val partial = e.resolve()
+        assertEquals(2, partial.publishedSessions)
+        assertEquals(20261211, partial.boundary?.day)
+        assertEquals(20261218, partial.window.last())
+        assertEquals(15, partial.window.size)
+        assertEquals(20261211, partial.comparisons.last().day)
+        assertTrue(e.calls.all { it.third <= saturday })
+        assertNull(partial.effective)
+        assertFails { partial.executionId("ESH7", saturday) }
+        e.calendar = JsonArray(e.sessions.map { row ->
+            if (row.jsonObject.long("contractMaturityId") == 301L &&
+                timestamp(row.jsonObject.str("startTime")!!) == sundayOpen)
+                JsonObject(row.jsonObject + ("startTime" to JsonPrimitive(instant(sundayOpen + 1000)))) else row
+        })
+        val conflict = e.resolve()
+        assertEquals(3, conflict.publishedSessions)
+        assertTrue(conflict.calendarTail)
+        assertNull(conflict.effective)
+        assertNull(conflict.boundary)
+        assertEquals("ESH7", conflict.main.symbol)
+        e.through(20261210,300L..300L)
+        e.calls.clear()
+        assertFails { e.resolve() }
+        assertTrue(e.calls.isEmpty())
+    }
+
+    @Test fun knownSundayOpenRequiresANewCheckAndEarlierClosesRespectHolidays() = runTest {
+        val e = weekend()
+        e.calendar = null
+        val known = e.resolve()
+        assertEquals(sundayOpen, known.refreshAt)
+        assertFails { known.executionId("ESH7", sundayOpen - 1) }
+        assertFails { known.executionId("ESH7", sundayOpen) }
+        e.now = sundayOpen
+        assertEquals(201, e.resolve(known).executionId("ESH7", sundayOpen))
+        e.now = stamp(20261207) + 18 * 3600000
+        e.through(20261207)
+        assertEquals(20261207, e.resolve().verification.day)
+        e.now = stamp(20261126) + 12 * 3600000
+        e.through(20261125)
+        val holiday = e.resolve()
+        assertEquals(20261125, holiday.verification.day)
+        assertEquals(20260914, holiday.boundary?.day)
+        assertNull(holiday.effective)
+    }
+
+    private suspend fun Wire.quoteMain(time: Long) = delegate.market.queue.send(
+        """a[{"e":"md","d":{"quotes":[{"contractId":201,"timestamp":"${instant(time)}","entries":{"Bid":{"price":5600},"Offer":{"price":5600.25}}}]}}]""")
+
+    private fun TradovateBroker.details(alias: String = "ES1!") = obj(continuousDiagnostics(alias)!!)
+    private fun TradovateBroker.row(alias: String = "ES1!") = instruments.single { it.symbol == alias }
+
+    private suspend fun TestScope.weekendChart(wire: Wire, store: MemoryDisk = MemoryDisk()): TradovateBroker {
+        val b = broker(wire, store, resolve = false)
+        val alias = wire.e.spec.symbol
+        b.watchQuotes(setOf(alias))
+        b.watch(alias, Timeframe.M1)
+        advanceTimeBy(10000)
+        runCurrent()
+        return b
+    }
+
+    @Test fun saturdayColdStartWatchAndChartReadExactlyFridayNoTimerAndRestoreFromDisk() = runTest {
+        val e = weekend()
+        val w = Wire(e)
+        val disk = MemoryDisk()
+        val b = weekendChart(w, disk)
+        val expected = e.names.subList(1,4).map { Triple(it, stamp(20261211), stamp(20261212)-1) }
+        assertEquals(expected, w.dailyRanges)
+        val diag = b.details()
+        assertEquals(20261211, diag.long("lastCompletedDay"))
+        assertEquals(20261211, diag.long("calendarLastDay"))
+        assertEquals(true, diag.bool("calendarTail"))
+        assertEquals(false, diag.bool("nextSessionPublished"))
+        assertEquals(false, diag.bool("executionAuthorized"))
+        assertEquals("UNVERIFIED", diag.str("boundaryState"))
+        assertEquals("ESH7", b.row().quoteSymbol)
+        assertNull(b.row().executionSymbol)
+        assertNull(b.market.value.quotes[b.row().priceSymbol])
+        assertEquals(0, w.oldLive)
+        assertEquals(0, w.official)
+        val actual = (stamp(20261211)-3600000 until fridayClose step 60000L).map {
+            Candle(it,160000000,162000000,158000000,161000000,10)
+        }
+        assertEquals(actual, b.history("ES1!", Timeframe.M1))
+        println("SATURDAY requests=$expected bars=${actual.size} config=" + JsonObject(diag - "bars"))
+        e.now += 3600000
+        advanceTimeBy(3600000)
+        assertEquals(1, w.directories)
+        assertEquals(expected, w.dailyRanges)
+        val a = b.openSession("100")
+        w.quoteMain(e.now)
+        runCurrent()
+        assertFalse(a.preview(OrderRequest("ESH7",Side.BUY,OrderKind.MARKET,100,sourceSymbol="ES1!")).valid)
+        assertTrue(w.delegate.requests.none { it.path.startsWith("order/") })
+        b.disconnect()
+        runCurrent()
+        val again = Wire(e)
+        val restored = weekendChart(again, disk)
+        assertEquals(actual, restored.history("ES1!", Timeframe.M1))
+        assertEquals(0, again.minutes)
+        assertEquals(expected, again.dailyRanges)
+        assertEquals(1, restored.seriesVersion("ES1!"))
+        assertNull(restored.row().executionSymbol)
+        restored.disconnect()
+    }
+
+    @Test fun quoteResumptionRechecksWithoutAClockPollAndEnablesOnlyVerifiedMonth() = runTest {
+        val e = weekend()
+        val w = Wire(e)
+        val b = weekendChart(w)
+        val a = b.openSession("100")
+        fun request(name: String) = OrderRequest(name, Side.BUY, OrderKind.MARKET, 100, sourceSymbol="ES1!")
+        w.quoteMain(fridayClose-1000)
+        runCurrent()
+        assertEquals(fridayClose-1000, b.market.value.quotes[b.row().priceSymbol]?.timeMs)
+        assertFalse(a.preview(request("ESH7")).valid)
+        e.now = sundayOpen + 1000
+        e.calendar = null
+        w.quoteMain(e.now)
+        advanceTimeBy(10000)
+        assertEquals("ESH7", b.row().executionSymbol)
+        assertEquals(2, w.directories)
+        assertTrue(w.oldLive > 0)
+        assertEquals(true, b.details().bool("executionAuthorized"))
+        assertTrue(a.preview(request("ESH7")).valid)
+        assertFalse(a.preview(request("ESZ6")).valid)
+        assertFalse(a.preview(request("@ES")).valid)
+        val cfg = b.details().getValue("config").jsonObject
+        assertEquals(20261211, cfg.getValue("boundary").jsonObject.long("day"))
+        assertEquals(20261214, cfg.getValue("effective").jsonObject.long("day"))
+        assertEquals(15, cfg.getValue("window").jsonArray.size)
+        assertEquals(20261211, cfg.getValue("comparisons").jsonArray.last().jsonObject.long("day"))
+        assertTrue(w.delegate.requests.none { it.path.startsWith("order/") })
+        b.disconnect()
+    }
+
+    @Test fun calendarPublicationAndKnownOpenWakeTheSameChartWithoutTicks() = runTest {
+        val e = weekend("MES")
+        val w = Wire(e)
+        val b = weekendChart(w)
+        e.calendar = null
+        w.delegate.account.entity("tradingSession", obj("""{"id":101,"contractMaturityId":301}"""))
+        advanceTimeBy(10000)
+        val alias = "MES1!"
+        assertEquals(true, b.details(alias).bool("nextSessionConsistent"))
+        assertEquals(sundayOpen, b.details(alias).long("nextCheckAt"))
+        assertNull(b.row(alias).tradeSymbol)
+        assertEquals("休市 · 只读", b.row(alias).tradeSymbolStatus)
+        e.now = sundayOpen
+        advanceTimeBy(10000)
+        assertEquals("MESH7", b.row(alias).tradeSymbol)
+        assertFalse(b.openSession("100").preview(OrderRequest("MESH7",Side.BUY,OrderKind.MARKET,100,sourceSymbol=alias)).valid)
+        assertTrue(w.oldLive > 0)
+        b.disconnect()
+    }
+
+    @Test fun failedRecheckKeepsQuoteAndHistoryAndDeniesExecution() = runTest {
+        val e = weekend()
+        val w = Wire(e)
+        val disk = MemoryDisk()
+        val b = weekendChart(w, disk)
+        w.quoteMain(fridayClose - 1)
+        runCurrent()
+        val shown = b.history("ES1!", Timeframe.M1)
+        val cached = b.cachedHistory("ES1!", Timeframe.M1, false)
+        assertEquals(1380, shown.size)
+        assertEquals(shown, cached.candles)
+        e.missing = "ESH7"
+        b.refreshContinuousQuotes(setOf("ES1!"))
+        advanceTimeBy(5000)
+        assertEquals(false, b.details().bool("mainVerified"))
+        assertEquals("ESH7", b.row().quoteSymbol)
+        assertEquals(fridayClose - 1, b.market.value.quotes[b.row().priceSymbol]?.timeMs)
+        assertNull(b.row().executionSymbol)
+        assertEquals(shown, b.history("ES1!", Timeframe.M1))
+        assertEquals(cached, b.cachedHistory("ES1!", Timeframe.M1, false))
+        b.disconnect()
+        runCurrent()
+        val stale = weekendChart(Wire(e), disk)
+        assertEquals(cached.candles, stale.history("ES1!", Timeframe.M1))
+        assertNull(stale.row().executionSymbol)
+        stale.disconnect()
+    }
+
+    @Test fun weekendVolumeSwitchRetiresOldBasisWhileUnchangedMainKeepsIt() = runTest {
+        val e = Exchange("ES")
+        val w = Wire(e)
+        val b = weekendChart(w)
+        val alias = "ES1!"
+        val cut = e.crossover - 3600000
+        val range = b.historicalRange(alias,Timeframe.M1,cut-60000,cut+60000).candles
+        assertEquals(listOf(Candle(cut-60000,150000000,152000000,148000000,151000000,10),
+            Candle(cut,155000000,157000000,153000000,156000000,10)),range)
+        val initial = b.seriesVersion(alias)
+        e.now = saturday
+        e.through(20261211)
+        e.rollDay = stamp(20261214)
+        advanceTimeBy(10000)
+        assertEquals("ESZ6", b.row().priceSymbol)
+        assertNull(b.row().executionSymbol)
+        assertEquals(initial, b.seriesVersion(alias))
+        assertEquals("READY", b.details().str("boundaryState"))
+        assertEquals(range, b.historicalRange(alias,Timeframe.M1,cut-60000,cut+60000).candles)
+        e.rollDay = stamp(20261211)
+        b.refreshContinuousQuotes(setOf(alias))
+        advanceTimeBy(10000)
+        val cfg = b.details().getValue("config").jsonObject
+        assertEquals(initial+1, b.seriesVersion(alias))
+        assertEquals("ESH7", b.row().priceSymbol)
+        assertNull(b.row().executionSymbol)
+        assertNull(cfg.long("offset"))
+        assertEquals("UNVERIFIED", b.details().str("boundaryState"))
+        assertEquals(1380, b.history(alias,Timeframe.M1).size)
+        assertTrue(b.history(alias,Timeframe.M1).all { it.open == 160000000L })
+        assertTrue(b.historicalRange(alias,Timeframe.M1,cut-60000,cut+60000).candles.isEmpty())
+        b.disconnect()
+    }
+
+    @Test fun strictTailRejectsMissingPartialOrUnauthorizedDailyEvidence() = runTest {
+        for (fault in listOf("missing", "empty", "delayed", "noRealtime", "noEnd")) {
+            val w = Wire(weekend()).apply {
+                when (fault) {
+                    "missing" -> e.missing = "ESM7"
+                    "empty" -> emptyBar = true
+                    "delayed" -> mode = "Delayed"
+                    "noRealtime" -> noLiveId = true
+                    "noEnd" -> incomplete = true
+                }
+            }
+            val b = broker(w, MemoryDisk(), resolve = false)
+            b.refreshContinuous("ES1!")
+            assertEquals(0, b.seriesVersion("ES1!"), fault)
+            assertNull(b.row().executionSymbol)
+            assertNull(b.row().priceSymbol)
+            assertEquals(false, b.details().bool("executionAuthorized"))
+            b.disconnect()
         }
     }
 

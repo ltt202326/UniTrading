@@ -2,10 +2,12 @@
 
 ## 简体中文
 
+- 修复周末或休市时下一时段尚未发布导致 `ROOT1!` 停止加载的问题。按上一完整交易日核实三个候选月份，保留历史与最后报价。时段未核实时仅供查看，日历更新或行情恢复时自动复核。
 - Tradovate 新增 `ROOT1!` 连续期货图表。按上一完整交易日成交量核实主力，以最近一次反超日为界拼接官方历史与主力原价。长按自选行可复制诊断。持仓和挂单保留原月份。
 
 ## English
 
+- Fixed `ROOT1!` history when the next session is unpublished. The last completed session now determines the leader among three months. Quotes and history remain read-only until the session is verified. Calendar updates and resumed market activity trigger a fresh check.
 - Added Tradovate `ROOT1!` charts. The last completed session determines the active month. A single daily-close adjustment connects earlier official history to that contract. Long-press a watchlist entry to copy diagnostics. Existing positions and orders retain their original contracts.
 
 # v1.9.2

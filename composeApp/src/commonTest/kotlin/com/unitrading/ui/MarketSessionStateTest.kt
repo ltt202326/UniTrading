@@ -13,6 +13,24 @@ class MarketSessionStateTest {
     private fun at(value: String) = Instant.parse(value).toEpochMilliseconds()
     private val instrument = Instrument("@MCL", "Micro WTI", "连续合约", 2, tickValueMicrosPerLot = 1000)
 
+    @Test fun weekendContinuousRowsShowClosedAndRetainOnlyTheDatedQuote() {
+        val now = at("2026-12-12T15:51:00Z")
+        val row = instrument.copy(symbol = "ES1!", isContinuous = true, quoteSymbol = "ESH7",
+            tradeSymbolStatus = "时段待核实 · 只读")
+        val last = Quote(5600000000L, 5600250000L, at("2026-12-11T21:59:59Z"))
+        assertNull(row.executionSymbol)
+        assertEquals("ESH7", row.priceSymbol)
+        assertEquals("连续 · ESH7 · 时段待核实 · 只读", watchSubtitle(row))
+        for (q in listOf(null, last, last.copy(timeMs = now))) {
+            val state = marketSessionState(row, q, true, now, now)
+            assertEquals(MarketSessionState.CLOSED, state)
+            assertEquals(if (q == null) "休市" else "休市 · 非实时", watchQuoteTime(row, q, state))
+        }
+        val holiday = row.copy(symbol = "ZC1!", quoteSymbol = "ZCH7", tradeSymbolStatus = "休市 · 只读")
+        assertEquals(MarketSessionState.CLOSED, marketSessionState(holiday, null, true, now, now))
+        assertEquals(MarketSessionState.DISCONNECTED, marketSessionState(row, last, false, now, now))
+    }
+
     @Test fun cmeScheduleUsesChicagoTimeInSummerAndWinter() {
         assertFalse(scheduledCmeClosed("@MCL", at("2026-07-10T20:59:00Z"))!!)
         assertTrue(scheduledCmeClosed("@MCL", at("2026-07-10T21:01:00Z"))!!)
