@@ -1,0 +1,67 @@
+name: Android 1.9.3 activation and account return
+on:
+  push:
+    branches: [verify/android-193-gates]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'ltt202326/UniTrading'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Build isolated standard release with the verified replay archives
+        run: |
+          set -euo pipefail
+          python3 scripts/check-release-versions.py
+          python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
+          sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+          ./gradlew :androidApp:assembleStandardRelease :androidApp:assembleStandardReleaseAndroidTest -PcredentialStoreTest=true -PinstrumentationBuildType=release -PreplayAssetsDir="$GITHUB_WORKSPACE/build/replay-assets" --stacktrace
+          mkdir -p dist
+          cp androidApp/build/outputs/apk/standard/release/*.apk dist/UniTrading-1.9.3-replay-test.apk
+          cp androidApp/build/outputs/apk/androidTest/standard/release/*.apk dist/tests.apk
+          python3 scripts/release-replay-data.py verify dist/UniTrading-1.9.3-replay-test.apk assets/replay-data build/replay-assets/replay-data --stored
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          "$tools/apksigner" verify dist/UniTrading-1.9.3-replay-test.apk
+          "$tools/aapt" dump badging dist/UniTrading-1.9.3-replay-test.apk > dist/info.txt
+          grep -F "package: name='com.unitrading.demo.credentialtest' versionCode='29' versionName='1.9.3'" dist/info.txt
+          sha256sum dist/*.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Android-193-isolated-replay
+          path: dist/UniTrading-1.9.3-replay-test.apk
+          if-no-files-found: error
+          retention-days: 5
+      - name: Enable emulator acceleration on the disposable runner
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Android 15 release-mode activation and simulated Tradovate login
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 2
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          script: bash scripts/smoke-193.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Android-193-instrumentation
+          path: evidence/*.txt
+          if-no-files-found: warn
+          retention-days: 5
