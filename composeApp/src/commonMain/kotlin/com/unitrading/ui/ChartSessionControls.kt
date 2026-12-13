@@ -19,14 +19,14 @@ internal fun ChartSessionControls(
     onSession: (ChartSession) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val chipColors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
+    val chipColors = AssistChipDefaults.assistChipColors(containerColor = if (desktopUI) colors.surface else colors.surfaceContainerHigh.copy(alpha = .94f),
         labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant)
     var sessionOpen by remember { mutableStateOf(false) }
     Box {
         AssistChip(onClick = { sessionOpen = true }, modifier = Modifier.testTag("chart-session-menu"),
             label = { Text(if (session == ChartSession.REGULAR) "RTH" else "ETH") },
             leadingIcon = { Icon(AppIcons.History, "图表交易时段", Modifier.size(18.dp)) },
-            colors = chipColors, border = BorderStroke(1.dp, colors.outlineVariant))
+            colors = chipColors, border = if (desktopUI) null else BorderStroke(1.dp, colors.outlineVariant))
         DropdownMenu(expanded = sessionOpen, onDismissRequest = { sessionOpen = false }) {
             ChartSession.entries.forEach { option ->
                 DropdownMenuItem(text = { Text("${if (option == ChartSession.REGULAR) "RTH" else "ETH"} · ${option.label}") },

@@ -1,6 +1,10 @@
 package com.unitrading.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -317,6 +321,9 @@ internal fun MarketQuoteRow(
     }
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("symbol-${instrument.symbol}")
         .background(if (selected) colors.Selection else Color.Transparent)
+        .then(if (desktopUI && selected) Modifier.drawBehind {
+            drawRect(colors.Accent, size = Size(3.dp.toPx(), size.height))
+        } else Modifier)
         .then(contextClick)
         .combinedClickable(onClickLabel = language.render("打开 ${instrument.symbol} 图表"), onClick = onClick,
             onLongClickLabel = if (onBind != null) language.render("手动绑定到期合约") else null, onLongClick = onBind)
@@ -346,7 +353,12 @@ internal fun MarketQuoteRow(
                 }
             } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 symbol(Modifier.weight(QuoteSymbolWeight))
-                QuotePrice("Bid 卖出", quote?.let { instrument.formatPrice(it.bid) }, quoteColor(bidDirection), time, Modifier.weight(QuotePriceWeight), stacked = false)
+                Column(Modifier.weight(QuotePriceWeight), horizontalAlignment = Alignment.End) {
+                    QuotePrice("Bid 卖出", quote?.let { instrument.formatPrice(it.bid) }, quoteColor(bidDirection), time, Modifier.fillMaxWidth(), stacked = false)
+                    if (desktopUI && connected && quote != null && sessionState == MarketSessionState.OPEN && !isClosedReference) {
+                        BidTrace(instrument.priceSymbol ?: instrument.symbol, quote)
+                    }
+                }
                 QuotePrice("Ask 买入", quote?.let { instrument.formatPrice(it.ask) }, quoteColor(askDirection), spread, Modifier.weight(QuotePriceWeight), stacked = false)
             }
             if (markers.isNotEmpty()) FlowRow(Modifier.padding(top = 2.dp).testTag("market-markers-${instrument.symbol}"),
@@ -356,6 +368,32 @@ internal fun MarketQuoteRow(
         }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+}
+
+/** A small trace of observed bid changes while this row is visible. No feed or history subscription. */
+@Composable
+private fun BidTrace(symbol: String, quote: Quote) {
+    val samples = remember(symbol) { mutableStateListOf<Long>() }
+    var lastTime by remember(symbol) { mutableLongStateOf(Long.MIN_VALUE) }
+    SideEffect {
+        if (quote.timeMs < lastTime) samples.clear()
+        lastTime = quote.timeMs
+        if (samples.lastOrNull() != quote.bid) {
+            if (samples.size == 28) samples.removeAt(0)
+            samples.add(quote.bid)
+        }
+    }
+    val colors = TradingColors
+    Canvas(Modifier.width(68.dp).height(13.dp).padding(top = 2.dp)) {
+        if (samples.size < 2) return@Canvas
+        val low = samples.min().toDouble()
+        val range = samples.max().toDouble() - low
+        if (range <= 0) return@Canvas
+        val ink = if (samples.last() >= samples.first()) colors.UpText else colors.DownText
+        fun point(i: Int) = Offset(size.width * i / samples.lastIndex,
+            size.height * (1 - (samples[i] - low) / range).toFloat())
+        for (i in 1..samples.lastIndex) drawLine(ink, point(i - 1), point(i), 1.dp.toPx())
+    }
 }
 
 @Composable

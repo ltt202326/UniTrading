@@ -1910,9 +1910,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (desktopStyle) AssistChip(onClick = { forceReplayGuide = false; replaySetup = true },
                                 modifier = Modifier.testTag("open-historical-replay"), label = { Text("回放") },
                                 leadingIcon = { Icon(AppIcons.ReplayEntry, null, Modifier.size(18.dp)) },
-                                colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
+                                colors = AssistChipDefaults.assistChipColors(containerColor = if (nativeDesktop) colors.Surface
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
                                     leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
+                                border = if (nativeDesktop) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                             if (desktopStyle) AssistChip(
                                 onClick = {
                                     work {
@@ -1925,9 +1926,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 }, modifier = Modifier.testTag("chart-fullscreen"),
                                 label = { Text(if (workspaceFullscreen(workspace)) "退出全屏" else "图表全屏") },
                                 leadingIcon = { Icon(if (workspaceFullscreen(workspace)) AppIcons.FullscreenExit else AppIcons.Fullscreen, null, Modifier.size(18.dp)) },
-                                colors = AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
+                                colors = AssistChipDefaults.assistChipColors(containerColor = if (nativeDesktop) colors.Surface
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .94f),
                                     leadingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
+                                border = if (nativeDesktop) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant))
                         }, singleRow = singleLine)
                     if (replaySetup) ReplaySetupDialog(chartFeed, runtime.replayHistory, catalog.instruments, selectedInstrument,
                         chartPreferences.replayTimeZone ?: chartPreferences.chartTimeZone,
@@ -2602,6 +2604,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 onClose = minimize, closeLabel = "收起下单面板", closeTag = "desktop-order-minimize", brackets = brackets, bracketOrder = request,
                                 accountName = accountName, floating = floating, compactFloating = tablet, market = market, platformName = loginName)
                         }
+                        @Composable fun terminalUnits() {
+                            if (nativeDesktop) SegmentedChoice(com.unitrading.app.FloatingUnit.entries, tradingPreferences.floatingUnit,
+                                { if (it == com.unitrading.app.FloatingUnit.MONEY) "金额" else "Ticks" },
+                                { "terminal-floating-${it.name}" },
+                                { unit -> scope.launch { runtime.tradingPreferences.setFloatingUnit(unit) } },
+                                Modifier.width(138.dp), enabled = !runtime.tradingPreferences.saving.collectAsState().value,
+                                height = 30.dp)
+                        }
                         @Composable fun workspaceTerminal(target: String, m: Modifier) {
                             val (targetSession, targetSnapshot) = workspaceAccount(workspaceOf(target))
                             val targetAccount = targetSnapshot ?: AccountSnapshot("", 0, balanceKnown = false, equityKnown = false, marginKnown = false)
@@ -2627,7 +2637,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                         .testTag("desktop-trade-actions"), verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         sections.forEach { (value, label) ->
-                                            FilterChip(section == value, { section = value }, label = { Text(label) },
+                                            if (nativeDesktop) DesktopTerminalTab(label, section == value,
+                                                "desktop-trade-tab-${value.name}") { section = value }
+                                            else FilterChip(section == value, { section = value }, label = { Text(label) },
                                                 modifier = Modifier.testTag("desktop-trade-tab-${value.name}"))
                                         }
                                         if (plugin is HyperpropChartBroker) TextButton(onClick = {
@@ -2706,6 +2718,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                                 { value -> if (!dialogsOpen) { activateChart(mainTarget); chooseSymbol(value) } }, m, runtime.marketWatch, panel = true, onClose = minimize) },
                             chart = chart,
                             order = { m, minimize -> workspaceOrder(mainTarget, m, minimize) },
+                            terminalHeader = { terminalUnits() },
                             terminal = { m -> workspaceTerminal(mainTarget, m) }, terminalSummary = "持仓 ${mainAccount.positions.size} · 挂单 ${terminalOrders(mainAccount).rows.size}",
                             orderFlow = if (orderFlowSupported) { { m -> OrderFlowPanel(plugin, instrument, timeframe, m) { showOrderFlow = false } } } else null,
                             dom = if (domSupported && mainInstrument != null) { { m, minimize -> DomPanel(plugin, mainInstrument,
@@ -2959,8 +2972,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     }
                 }
                 if (desktop && showSettings) {
-                    Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false }) {
-                        Surface(Modifier.widthIn(max = 600.dp).fillMaxWidth().fillMaxHeight(.9f), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
+                    Dialog(onDismissRequest = { if (showActivity) showActivity = false else showSettings = false },
+                        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !nativeDesktop)) {
+                        Surface(Modifier.widthIn(max = if (nativeDesktop) 836.dp else 600.dp).fillMaxWidth().fillMaxHeight(.9f), shape = MaterialTheme.shapes.extraLarge, color = colors.Surface) {
                             if (showActivity) {
                                 ActivityLogPage("$loginName · $accountName", account.events,
                                     onBack = { showActivity = false }, modifier = Modifier.fillMaxSize())

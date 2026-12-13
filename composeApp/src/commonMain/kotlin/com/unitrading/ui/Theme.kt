@@ -63,12 +63,29 @@ private val TradingVBase = BasePalette(0xFF222222, 0xFF444444, accentTone = 72f,
     LOSS to 0xFFF7525F, PROFIT to 0xFF22AB94, STOP to 0xFFF23645, TARGET to 0xFF089981,
 ))
 
+// The desktop workspace has fine dividers and separate chart, panel and raised surfaces.
+// Mobile, TradingV and every saved per-role override keep their existing values.
+private val DesktopNight = BasePalette(0xFF1A212E, 0xFF293343, 76f, 19f, true, mapOf(
+    PAGE to 0xFF0E131C, SURFACE to 0xFF121721, CHART to 0xFF0C1017, GRID to 0xFF1B2431,
+    TEXT to 0xFFE2E9F4, MUTED to 0xFFA1B0C7, ACCENT to 0xFF447EF3, UP to 0xFF5599FC, DOWN to 0xFFED8151,
+    LOSS to 0xFFFF8084, PROFIT to 0xFF3BD6AC, STOP to 0xFFFF989C, TARGET to 0xFF66D5B7,
+))
+private val DesktopDay = BasePalette(0xFFE9EFF8, 0xFFD1DBE9, 40f, 93f, true, mapOf(
+    PAGE to 0xFFF0F4FA, SURFACE to 0xFFF8FAFE, CHART to 0xFFFFFFFF, GRID to 0xFFEBEFF5,
+    TEXT to 0xFF162338, MUTED to 0xFF526784, ACCENT to 0xFF286CE1, UP to 0xFF317FDE, DOWN to 0xFFDE652C,
+    LOSS to 0xFFB72E45, PROFIT to 0xFF007051, STOP to 0xFFBA354A, TARGET to 0xFF127961,
+))
+
+internal val desktopUI: Boolean
+    @Composable get() = LocalChartPlatform.current == ChartPlatform.DESKTOP
+
 private const val SelectionChroma = .055f
 private const val DirectionTextContrast = 5f
 
-fun themePalette(settings: com.unitrading.app.ThemeSettings, systemDark: Boolean = true): TradingPalette {
+fun themePalette(settings: com.unitrading.app.ThemeSettings, systemDark: Boolean = true, desktop: Boolean = nativeChartPlatform == ChartPlatform.DESKTOP): TradingPalette {
     val base = when {
         settings.preset == com.unitrading.app.ThemePreset.TRADINGV -> TradingVBase
+        desktop -> if (settings.preset.isDark(systemDark)) DesktopNight else DesktopDay
         settings.preset.isDark(systemDark) -> NightBase
         else -> DayBase
     }
@@ -161,7 +178,8 @@ private val TradingShapes = Shapes(
 @Composable
 fun TradingTheme(settings: com.unitrading.app.ThemeSettings = com.unitrading.app.ThemeSettings(), content: @Composable () -> Unit) {
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
-    val palette = remember(settings, systemDark) { themePalette(settings, systemDark) }
+    val desktop = desktopUI
+    val palette = remember(settings, systemDark, desktop) { themePalette(settings, systemDark, desktop) }
     val scheme = remember(palette) { tradingColorScheme(palette, settings.preset.isDark(systemDark)) }
     androidx.compose.runtime.CompositionLocalProvider(LocalTradingPalette provides palette) {
         MaterialTheme(scheme, shapes = TradingShapes, typography = TradingTypography, content = content)

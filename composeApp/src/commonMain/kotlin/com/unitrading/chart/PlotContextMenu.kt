@@ -163,7 +163,12 @@ internal fun PlotContextMenu(menu: PlotMenu, instrument: Instrument, lotsHundred
         // Keep sufficient room for the platform's minimum touch-target sizing as well.
         maxOf(340.dp, with(density) { widest.toDp() } + 160.dp)
     } else 0.dp
-    val itemSize = if (compactVisual) Modifier.heightIn(min = 44.dp) else Modifier.width(desktopWidth)
+    val itemSize = when {
+        compactVisual -> Modifier.heightIn(min = 44.dp)
+        com.unitrading.ui.desktopUI -> Modifier.width(desktopWidth)
+            .heightIn(max = maxOf(40.dp, with(density) { itemText.lineHeight.toDp() } + 12.dp))
+        else -> Modifier.width(desktopWidth)
+    }
     Box(Modifier.offset { IntOffset(menu.at.x.roundToInt(), menu.at.y.roundToInt()) }) {
         DropdownMenu(true, onDismiss, if (phone) Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("phone-plot-menu") else if (compact) Modifier.widthIn(min = 200.dp, max = 300.dp).testTag("compact-plot-menu") else Modifier.width(desktopWidth).testTag("desktop-plot-menu")) {
             if (menu.longPress || (menu.desktop && desktopActions != null)) {

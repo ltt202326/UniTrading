@@ -493,6 +493,7 @@ s/步|s/step
 先撤会开仓、加仓或反手的挂单|Cancel entry, add and reversal orders first
 克隆|Clone
 入场|Entry
+当前价|Current price
 入场、止盈、止损成交时各播放一段搞笑音效|Play a sound on entry, take profit and stop loss
 入场价|Entry price
 入场价不符合最小变动单位|Entry must align to ticks

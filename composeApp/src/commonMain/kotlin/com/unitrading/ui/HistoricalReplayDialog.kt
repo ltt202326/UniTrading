@@ -876,12 +876,17 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
             }
             BoxWithConstraints {
                 val actionWidth = if (tablet) 44.dp else 36.dp
+                val wideDock = desktopUI && !floatingReplayControls && !replayControlsCollapsed && maxWidth >= 920.dp
                 val leadingSpace = if (floatingReplayControls || replayControlsCollapsed) 0.dp
                     else minOf(actionWidth * 2f, maxWidth / 4f)
                 Row(modifier = if (floatingReplayControls) Modifier else Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = if (floatingReplayControls) Arrangement.Start else Arrangement.Center) {
-                    if (leadingSpace > 0.dp) Spacer(Modifier.width(leadingSpace))
+                    if (wideDock) {
+                        Text(chartBarDateTime(replayTime, sourceFrame, displayZone.zoneId), Modifier.padding(horizontal = 12.dp),
+                            style = MaterialTheme.typography.labelLarge, color = TradingColors.Ink, maxLines = 1)
+                        VerticalDivider(Modifier.height(24.dp), color = colors.outlineVariant)
+                    } else if (leadingSpace > 0.dp) Spacer(Modifier.width(leadingSpace))
                     if (floatingReplayControls) {
                         Box(dragModifier.size(width = 20.dp, height = 40.dp).testTag("replay-controls-drag"), contentAlignment = Alignment.Center) {
                             Icon(AppIcons.DragIndicator, "拖动回放控制栏", Modifier.size(16.dp), tint = TradingColors.Muted)
@@ -903,6 +908,8 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 Icon(if (playing) AppIcons.Pause else AppIcons.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(if (tablet) 24.dp else 21.dp))
                             }
                             IconButton(onClick = { playing = false; step() }, enabled = stepChoices.isNotEmpty() && canStep,
+                                colors = if (desktopUI) IconButtonDefaults.filledIconButtonColors()
+                                    else IconButtonDefaults.iconButtonColors(),
                                 modifier = Modifier.size(buttonSize).testTag("replay-next")) {
                                 Icon(AppIcons.ChevronRight, "前进一步", Modifier.size(if (tablet) 24.dp else 21.dp))
                             }
@@ -941,6 +948,14 @@ private fun ReplayWorkspace(input: ReplayInput, initialBars: List<Candle>, initi
                                 }
                             }
                         }
+                    }
+                    if (wideDock) {
+                        // Only show progress within the bars already loaded, never predict future market data.
+                        val loadedEnd = products.maxOf { it.bars.last().timeMs } + sourceFrame.millis
+                        if (loadedEnd > startTime) LinearProgressIndicator(
+                            progress = { ((replayEnd - startTime).toFloat() / (loadedEnd - startTime)).coerceIn(0f, 1f) },
+                            modifier = Modifier.widthIn(max = 180.dp).padding(horizontal = 12.dp).testTag("replay-loaded-progress"),
+                            color = TradingColors.Accent, trackColor = TradingColors.Border)
                     }
                     ActionIcon(if (replayControlsCollapsed) AppIcons.ChevronRight else AppIcons.ChevronLeft,
                         if (replayControlsCollapsed) "展开回放控制栏" else "收起回放控制栏", "replay-controls-collapse",

@@ -28,10 +28,11 @@ internal fun ChartStyleMenu(style: ChartStyle, framed: Boolean, onStyle: (ChartS
     var open by remember { mutableStateOf(false) }
     Box {
         val scheme = MaterialTheme.colorScheme
+        val outlined = framed && !com.unitrading.ui.desktopUI
         Surface(
             shape = MaterialTheme.shapes.small,
-            color = if (framed) scheme.surfaceContainerHigh.copy(alpha = .94f) else Color.Transparent,
-            border = if (framed) BorderStroke(1.dp, scheme.outlineVariant) else null,
+            color = if (outlined) scheme.surfaceContainerHigh.copy(alpha = .94f) else Color.Transparent,
+            border = if (outlined) BorderStroke(1.dp, scheme.outlineVariant) else null,
         ) {
             ActionIcon(ChartStyleIcons[style], "图表类型：${style.label}", "chart-style-menu", Modifier.size(32.dp),
                 tint = scheme.onSurfaceVariant, iconSize = 20.dp) { open = true }

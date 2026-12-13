@@ -5,6 +5,18 @@ import com.unitrading.app.ThemeSettings
 import kotlin.test.*
 
 class ThemePaletteTest {
+    @Test fun desktopSurfacesFollowSystemAndPreserveExplicitChartColors() {
+        val dark = themePalette(ThemeSettings(ThemePreset.SYSTEM), systemDark = true, desktop = true)
+        val light = themePalette(ThemeSettings(ThemePreset.SYSTEM), systemDark = false, desktop = true)
+        assertEquals("#0C1017", colorHex(dark.Chart))
+        assertEquals("#121721", colorHex(dark.Surface))
+        assertEquals("#F8FAFE", colorHex(light.Surface))
+        assertEquals("#FFFFFF", colorHex(light.Chart))
+        val custom = themePalette(ThemeSettings(ThemePreset.DARK, mapOf("CHART" to "#121212", "UP" to "#010203")), desktop = true)
+        assertEquals("#121212", colorHex(custom.Chart))
+        assertEquals("#010203", colorHex(custom.UpBody))
+    }
+
     @Test fun tradingVPresetUsesTradingViewBlackColours() {
         val palette = themePalette(ThemeSettings(ThemePreset.TRADINGV), systemDark = false)
         assertEquals("#000000", colorHex(palette.Shell))
@@ -33,20 +45,20 @@ class ThemePaletteTest {
         val custom = themePalette(ThemeSettings(ThemePreset.TRADINGV, mapOf("UP" to "#112233")))
         assertEquals("#112233", colorHex(custom.UpBody))
         assertEquals("#F7525F", colorHex(custom.Down))
-        val dark = themePalette(ThemeSettings(ThemePreset.DARK))
+        val dark = themePalette(ThemeSettings(ThemePreset.DARK), desktop = false)
         assertEquals("#0C0D10", colorHex(dark.Shell))
         assertEquals("#282A2F", colorHex(dark.Raised))
         assertEquals("#8CD6B2", colorHex(dark.Up))
         assertEquals("#94C9B4", colorHex(dark.Target))
         assertEquals("#0B57D0", colorHex(dark.Key))
-        val light = themePalette(ThemeSettings(ThemePreset.LIGHT))
+        val light = themePalette(ThemeSettings(ThemePreset.LIGHT), desktop = false)
         assertEquals("#F0F4F9", colorHex(light.Shell))
         assertEquals("#C4C7CF", colorHex(light.Border))
         assertEquals("#176B45", colorHex(light.Up))
         assertEquals("#207553", colorHex(light.Target))
         assertEquals("#0B57D0", colorHex(light.Key))
-        assertEquals(colorHex(dark.Chart), colorHex(themePalette(ThemeSettings(ThemePreset.SYSTEM), systemDark = true).Chart))
-        assertEquals(colorHex(light.Chart), colorHex(themePalette(ThemeSettings(ThemePreset.SYSTEM), systemDark = false).Chart))
+        assertEquals(colorHex(dark.Chart), colorHex(themePalette(ThemeSettings(ThemePreset.SYSTEM), systemDark = true, desktop = false).Chart))
+        assertEquals(colorHex(light.Chart), colorHex(themePalette(ThemeSettings(ThemePreset.SYSTEM), systemDark = false, desktop = false).Chart))
     }
 
     @Test fun candlePartsCanBeCustomizedIndependentlyAndOldColorsRemainCompatible() {

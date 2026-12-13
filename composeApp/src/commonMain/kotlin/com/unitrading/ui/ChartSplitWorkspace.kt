@@ -99,9 +99,9 @@ internal fun ChartLayoutMenu(
     Box {
         AssistChip(onClick = { expanded = true }, modifier = Modifier.testTag("chart-layout-menu"),
             label = { Text("布局") }, leadingIcon = { LayoutIcon(layout, colors.onSurfaceVariant, Modifier.size(15.dp)) },
-            colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
+            colors = AssistChipDefaults.assistChipColors(containerColor = if (desktopUI) colors.surface else colors.surfaceContainerHigh.copy(alpha = .94f),
                 labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
-            border = BorderStroke(1.dp, colors.outlineVariant))
+            border = if (desktopUI) null else BorderStroke(1.dp, colors.outlineVariant))
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.width(404.dp)) {
             Column(Modifier.padding(horizontal = 10.dp)) {
                 ChartSplitLayout.byCount.forEach { (count, options) ->
@@ -158,8 +158,8 @@ internal fun ChartNewWorkspaceButton(onClick: () -> Unit, enabled: Boolean) {
             Spacer(Modifier.width(4.dp))
             Text("新建窗口")
         } },
-        colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
-            labelColor = colors.onSurface), border = BorderStroke(1.dp, colors.outlineVariant))
+        colors = AssistChipDefaults.assistChipColors(containerColor = if (desktopUI) colors.surface else colors.surfaceContainerHigh.copy(alpha = .94f),
+            labelColor = colors.onSurface), border = if (desktopUI) null else BorderStroke(1.dp, colors.outlineVariant))
 }
 
 @Composable

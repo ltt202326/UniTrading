@@ -271,11 +271,18 @@ internal fun TradeTerminal(
     val type = MaterialTheme.typography
     val missing = "合约规格暂不可用，目录恢复后才能操作。"
     val orderGroups = terminalOrders(account)
-    Box(modifier.background(colors.Surface)) {
+    BoxWithConstraints(modifier.background(colors.Surface)) {
+        val table = desktopUI && !compact && section == TerminalSection.POSITIONS &&
+            maxWidth >= 800.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f
         LazyColumn(Modifier.fillMaxSize().testTag("trade-terminal"), state = listState) {
             if (header != null) item(key = "header", contentType = "header") { header() }
             if (section == null || section == TerminalSection.POSITIONS) {
-            item(key = "section-positions", contentType = "section") { TerminalSectionHeader("持仓", account.positions.size, "terminal-section-positions") }
+            item(key = "section-positions", contentType = "section") {
+                if (table && account.positions.isNotEmpty()) {
+                    PositionColumns(Modifier.testTag("terminal-section-positions").background(colors.Shell)
+                        .padding(horizontal = 16.dp, vertical = 5.dp))
+                } else TerminalSectionHeader("持仓", account.positions.size, "terminal-section-positions")
+            }
             if (account.positions.isEmpty()) item(key = "empty-positions") { EmptyState("暂无持仓", "选择品种，在订单面板检查当前环境和账户后提交。", icon = AppIcons.Candlestick) }
             items(account.positions, key = { "position-${it.id}" }, contentType = { "position" }) { p ->
                 val instrument = instruments[p.symbol] ?: run { EmptyState(p.symbol, missing); return@items }
@@ -285,20 +292,26 @@ internal fun TradeTerminal(
                 val orders = orderGroups.onPosition[p.id].orEmpty()
                 val actions: @Composable RowScope.() -> Unit = {
                     TextButton({ onProtect(p) }, Modifier.testTag("protect-position-${p.id}"), enabled = !busy && plugin.capabilities.modifyProtection && p.protectionEditable) { Text("止损/止盈") }
-                    OutlinedButton({ onClose(p) }, enabled = !busy, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("平仓") }
+                    OutlinedButton({ onClose(p) }, enabled = !busy,
+                        shape = if (table) MaterialTheme.shapes.small else ButtonDefaults.outlinedShape,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("平仓") }
                 }
                 Column(Modifier.fillMaxWidth().testTag("position-${p.id}")
                     .background(if (selectedPosition == p.id) colors.Selection else Color.Transparent)
-                    .clickable { onSelectPosition(p) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    .clickable { onSelectPosition(p) }.padding(horizontal = 16.dp, vertical = if (table) 2.dp else 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val result = if (LocalFloatingUnit.current == com.unitrading.app.FloatingUnit.TICKS)
+                        com.unitrading.chart.positionTicks(instrument, p, q) else pnl?.let { money(it, true) } ?: "—"
+                    if (table) {
+                        val mark = q?.let { if (p.side == Side.BUY) it.bid else it.ask }
+                        PositionColumns(Modifier, p, instrument, mark, result, colors.pnl(pnl), orders.isEmpty(), actions)
+                    } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusBadge(p.side.label(), if (p.side == Side.BUY) colors.UpText else colors.DownText)
                         Column(Modifier.weight(1f)) {
                             Text("${p.symbol} · ${instrument.formatQuantity(p.lotsHundredths)} ${instrument.quantityUnit}", style = type.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("入场 ${instrument.formatPrice(p.entryPrice)} · #${shortId(p.id)}", color = colors.Muted, style = type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (!compact && orders.isEmpty()) Text(protection, color = colors.Muted, style = type.bodySmall)
-                        val result = if (LocalFloatingUnit.current == com.unitrading.app.FloatingUnit.TICKS)
-                            com.unitrading.chart.positionTicks(instrument, p, q) else pnl?.let { money(it, true) } ?: "—"
                         Text(result, style = type.titleMedium, color = colors.pnl(pnl))
                         if (!compact) actions()
                     }
@@ -461,5 +474,61 @@ private fun PairedTradeLeg(label: String, instrument: Instrument, quantity: Long
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text("$label   ${instrument.formatQuantity(quantity)} ${instrument.quantityUnit}   ${instrument.formatPrice(price)}", style = MaterialTheme.typography.bodyMedium)
         Text("${dateTime(timeMs)} UTC", color = TradingColors.Muted, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+
+/** The header and data rows share column weights. Trade actions still belong to TradeTerminal. */
+@Composable
+private fun PositionColumns(
+    modifier: Modifier,
+    position: Position? = null,
+    instrument: Instrument? = null,
+    mark: Long? = null,
+    result: String = "",
+    resultColor: Color = Color.Unspecified,
+    showProtection: Boolean = true,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val colors = TradingColors
+    val type = MaterialTheme.typography
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        @Composable fun RowScope.cell(weight: Float, label: String, content: @Composable (Position, Instrument) -> Unit) {
+            Column(Modifier.weight(weight)) {
+                if (position != null && instrument != null) content(position, instrument)
+                else Text(label, color = colors.Muted, style = type.labelSmall)
+            }
+        }
+        cell(1.2f, "合约") { p, _ ->
+            Text(p.symbol, style = type.titleSmall)
+            Text("#${shortId(p.id)}", style = type.labelSmall, color = colors.Muted)
+        }
+        cell(.74f, "方向") { p, _ -> StatusBadge(p.side.label(), if (p.side == Side.BUY) colors.UpText else colors.DownText) }
+        cell(.95f, "数量") { p, i -> Text("${i.formatQuantity(p.lotsHundredths)} ${i.quantityUnit}", style = type.bodyMedium) }
+        cell(1.05f, "入场") { p, i -> Text(i.formatPrice(p.entryPrice), style = type.bodyMedium) }
+        cell(1.05f, "当前价") { _, i -> Text(mark?.let(i::formatPrice) ?: "—", style = type.bodyMedium) }
+        cell(1.25f, "浮动盈亏") { _, _ -> Text(result, color = resultColor, style = type.titleSmall) }
+        cell(1.35f, "止损/止盈") { p, i ->
+            if (showProtection) {
+                Text("SL ${p.stopLoss?.let(i::formatPrice) ?: "—"}", style = type.labelSmall, color = colors.Muted)
+                Text("TP ${p.takeProfit?.let(i::formatPrice) ?: "—"}", style = type.labelSmall, color = colors.Muted)
+            }
+        }
+        Row(Modifier.width(180.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            if (position == null) Text("操作", color = colors.Muted, style = type.labelSmall) else actions()
+        }
+    }
+}
+
+@Composable
+internal fun DesktopTerminalTab(label: String, selected: Boolean, tag: String, onClick: () -> Unit) {
+    val colors = TradingColors
+    Box(Modifier.testTag(tag).selectable(selected, role = Role.Tab, onClick = onClick)) {
+        Text(label, Modifier.padding(horizontal = 9.dp, vertical = 10.dp), style = MaterialTheme.typography.labelLarge,
+            color = if (selected) colors.Ink else colors.Muted, maxLines = 1)
+        if (selected) Box(Modifier.matchParentSize(), contentAlignment = Alignment.BottomCenter) {
+            Spacer(Modifier.fillMaxWidth().height(2.dp).background(colors.Accent))
+        }
     }
 }

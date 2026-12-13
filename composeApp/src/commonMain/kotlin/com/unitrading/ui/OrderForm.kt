@@ -182,6 +182,7 @@ internal fun OrderForm(
             val sideColor = actionFill(if (draft.side == Side.BUY) colors.Up else colors.Down)
             Button({ focus.clearFocus(); onSubmit() }, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("review-order"),
                 enabled = preview?.valid == true && !busy,
+                shape = if (desktopUI) MaterialTheme.shapes.small else ButtonDefaults.shape,
                 colors = ButtonDefaults.buttonColors(containerColor = sideColor, contentColor = contentOn(sideColor))) {
                 Text(if (busy) "处理中…" else (if (skipConfirmation) "" else "检查并") + (if (environment == BrokerEnvironment.LOCAL_DEMO) "模拟" else "") + draft.side.label())
             }
@@ -202,7 +203,7 @@ internal fun OrderKindChoice(instrument: Instrument, quote: Quote?, capabilities
 internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, dense: Boolean = false, onClick: () -> Unit) {
     val colors = TradingColors
     val color = if (side == Side.SELL) colors.Down else colors.Up
-    val shape = MaterialTheme.shapes.medium
+    val shape = if (desktopUI) MaterialTheme.shapes.small else MaterialTheme.shapes.medium
     Surface(modifier.clip(shape).selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         shape = shape, color = color.copy(alpha = if (selected) .18f else .06f),
         border = BorderStroke(if (selected) 2.dp else 1.dp, color.copy(alpha = if (selected) 1f else .4f))) {
@@ -215,7 +216,7 @@ internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modif
                 Text(side.label(), color = if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.labelLarge)
                 Text(if (side == Side.SELL) "BID" else "ASK", color = colors.Muted, style = MaterialTheme.typography.labelSmall)
             }
-            Text(price, color = colors.Ink, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(price, color = if (!desktopUI) colors.Ink else if (side == Side.SELL) colors.DownText else colors.UpText, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -223,7 +224,7 @@ internal fun OrderSideButton(side: Side, price: String, selected: Boolean, modif
 @Composable
 private fun QuantityStep(increase: Boolean, enabled: Boolean, onClick: () -> Unit) {
     FilledTonalIconButton(onClick, Modifier.size(48.dp).testTag(if (increase) "quantity-increase" else "quantity-decrease"), enabled = enabled,
-        shape = MaterialTheme.shapes.medium) {
+        shape = if (desktopUI) MaterialTheme.shapes.small else MaterialTheme.shapes.medium) {
         Icon(if (increase) AppIcons.Add else AppIcons.Remove, contentDescription = if (increase) "增加数量" else "减少数量")
     }
 }

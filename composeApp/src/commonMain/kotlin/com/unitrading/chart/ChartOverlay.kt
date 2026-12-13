@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import com.unitrading.ui.LocalizedText as Text
 import com.unitrading.ui.LocalizedIcon as Icon
+import com.unitrading.ui.desktopUI
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
@@ -148,9 +149,9 @@ private fun ToolbarChip(label: String, onClick: () -> Unit, tag: String, modifie
     AssistChip(onClick, { Text(label, maxLines = 1) }, modifier.testTag(tag),
         leadingIcon = leading?.let { icon -> { Icon(icon, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize)) } },
         trailingIcon = trailing?.let { icon -> { Icon(icon, contentDescription = null, Modifier.size(AssistChipDefaults.IconSize)) } },
-        colors = AssistChipDefaults.assistChipColors(containerColor = if (active) scheme.secondaryContainer else scheme.surfaceContainerHigh.copy(alpha = .94f),
+        colors = AssistChipDefaults.assistChipColors(containerColor = if (active) scheme.secondaryContainer else if (desktopUI) scheme.surface else scheme.surfaceContainerHigh.copy(alpha = .94f),
             labelColor = if (active) scheme.onSecondaryContainer else scheme.onSurface, leadingIconContentColor = scheme.onSurfaceVariant, trailingIconContentColor = scheme.onSurfaceVariant),
-        border = BorderStroke(1.dp, scheme.outlineVariant))
+        border = if (desktopUI) null else BorderStroke(1.dp, scheme.outlineVariant))
 }
 
 /** Phones keep the toolbar to one row: indicators and layers shrink to their icons, with the same labels for screen readers. */
@@ -433,13 +434,14 @@ internal fun ChartLegend(
 @Composable
 private fun ToolbarPill(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Surface(modifier, shape = MaterialTheme.shapes.small, color = scheme.surfaceContainerHigh.copy(alpha = .94f), border = BorderStroke(1.dp, scheme.outlineVariant), content = content)
+    Surface(modifier, shape = MaterialTheme.shapes.small, color = if (desktopUI) scheme.surface else scheme.surfaceContainerHigh.copy(alpha = .94f), border = if (desktopUI) null else BorderStroke(1.dp, scheme.outlineVariant), content = content)
 }
 
 @Composable
 private fun PillSegment(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Box(modifier.fillMaxHeight().background(if (selected) scheme.secondaryContainer else Color.Transparent)
+    Box(modifier.fillMaxHeight().background(if (selected) scheme.secondaryContainer else Color.Transparent,
+        if (desktopUI) MaterialTheme.shapes.extraSmall else androidx.compose.ui.graphics.RectangleShape)
         .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant, maxLines = 1)
     }
