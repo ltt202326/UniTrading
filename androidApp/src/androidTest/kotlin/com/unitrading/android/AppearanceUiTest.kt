@@ -69,9 +69,21 @@ class AppearanceUiTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitText("输入授权码")
             idle()
+            fun submitActivation(value: String) {
+                setTestQuantity(value)
+                // The IME can hide the button from the accessibility tree after a retry.
+                scenario.onActivity { activity ->
+                    val window = activity.window
+                    androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                        .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+                }
+                SystemClock.sleep(650)
+                idle()
+                if (node("验证并进入") == null) scrollTicketTo("验证并进入")
+                tap("验证并进入")
+            }
             // Exercise actual production startup, input and invalid-code feedback first.
-            setTestQuantity("invalid-test-only")
-            tap("验证并进入")
+            submitActivation("invalid-test-only")
             awaitText("授权码无效，还可尝试 4 次。")
             assertNull(node("登录交易账户"))
             lateinit var runtime: TradingRuntime
@@ -86,8 +98,7 @@ class AppearanceUiTest {
             }
             awaitText("输入授权码")
             idle()
-            setTestQuantity(code)
-            tap("验证并进入")
+            submitActivation(code)
             awaitText("登录交易账户")
             idle()
             assertEquals(com.unitrading.app.LicenseStatus.ACTIVE, gate.state.value.status)
