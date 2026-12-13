@@ -39,6 +39,88 @@ class AppearanceUiTest {
     private val uiTimeoutMs = 60_000L
     private fun idle() { instrumentation.waitForIdleSync(); automation.waitForIdle(300, 5000) }
 
+    /** Test-only verifier and demo account. The release APK never contains a test key or a fake login. */
+    @Test fun activationAndLoginReturnWithBundledReplay() {
+        val context = instrumentation.targetContext
+        check(context.packageName.endsWith(".credentialtest"))
+        val store = AndroidCredentialStore(context, AndroidCredentialStore.LICENSE_FILE, AndroidCredentialStore.LICENSE_KEY_ALIAS)
+        runBlocking { store.clear() }
+        val archives = listOf("ES", "NQ", "GC", "CL", "MES", "MNQ", "MGC", "MCL")
+            .flatMap { listOf(it + "_1min.kxz", it + "_1day.kxz") }
+        for (name in archives) {
+            context.assets.openFd("replay-data/" + name).use { fd ->
+                check(fd.length > 8L)
+                fd.createInputStream().use { input ->
+                    val header = ByteArray(8)
+                    java.io.DataInputStream(input).readFully(header)
+                    assertEquals("UTKXZ002", header.decodeToString())
+                }
+            }
+        }
+        val code = java.util.UUID.randomUUID().toString()
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val digest = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(javax.crypto.spec.PBEKeySpec(code.toCharArray(), salt, 600_000, 256)).encoded
+        fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 255) }
+        val verifier = com.unitrading.app.OfflineLicenseVerifier(listOf(
+            com.unitrading.app.LicenseKey("android-ui-fixture", salt.hex(), 600_000, digest.hex())
+        ))
+        val gate = com.unitrading.app.LicenseController(store, verifier)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitText("输入授权码")
+            idle()
+            // Exercise actual production startup, input and invalid-code feedback first.
+            setTestQuantity("invalid-test-only")
+            tap("验证并进入")
+            awaitText("授权码无效，还可尝试 4 次。")
+            assertNull(node("登录交易账户"))
+            lateinit var runtime: TradingRuntime
+            scenario.onActivity { activity ->
+                val model = androidx.lifecycle.ViewModelProvider(activity)[TradingRuntimeModel::class.java]
+                runtime = model.runtime
+                activity.setContent {
+                    com.unitrading.ui.LicenseGate(gate, runtime.theme, runtime.tradingPreferences) {
+                        TradingScreen(runtime, updates = model.updates)
+                    }
+                }
+            }
+            awaitText("输入授权码")
+            idle()
+            setTestQuantity(code)
+            tap("验证并进入")
+            awaitText("登录交易账户")
+            idle()
+            assertEquals(com.unitrading.app.LicenseStatus.ACTIVE, gate.state.value.status)
+            val again = com.unitrading.app.LicenseController(store, verifier)
+            runBlocking { again.load() }
+            assertEquals(com.unitrading.app.LicenseStatus.ACTIVE, again.state.value.status)
+            assertFalse(runBlocking { store.read()!! }.contains(code))
+            val source = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
+            val contract = source.instruments.first()
+            val continuous = contract.copy(symbol = "@MES", isContinuous = true, tradeSymbol = null, quoteSymbol = null)
+            val fixture = object : BrokerPlugin by source {
+                override val descriptor = source.descriptor.copy(id = "tradovate-demo-42", name = "Tradovate",
+                    environment = BrokerEnvironment.REMOTE_DEMO)
+                override val instruments = listOf(continuous)
+                override val catalog = MutableStateFlow(BrokerCatalog(instruments, source.accounts))
+                override fun history(symbol: String, timeframe: Timeframe) = source.history(contract.symbol, timeframe)
+            }
+            scenario.moveToState(Lifecycle.State.CREATED)
+            instrumentation.runOnMainSync { runtime.registry.register(fixture) }
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            awaitNode("拖动图表平移", description = true)
+            awaitNode("连接状态：已连接，点击查看详情", description = true)
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            SystemClock.sleep(8000)
+            idle()
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            assertNull(node("登录交易账户"))
+            awaitNode("拖动图表平移", description = true)
+            awaitNode("连接状态：已连接，点击查看详情", description = true)
+        }
+    }
+
     @Test fun restoredActivationOpensBrokerLogin() {
         check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
         prepareSyntheticLicense()
