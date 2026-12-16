@@ -39,6 +39,81 @@ class AppearanceUiTest {
     private val uiTimeoutMs = 60_000L
     private fun idle() { instrumentation.waitForIdleSync(); automation.waitForIdle(300, 5000) }
 
+    @Test fun activationAndLoginReturnWithBundledReplay() {
+        val context = instrumentation.targetContext
+        check(context.packageName.endsWith(".credentialtest"))
+        val store = AndroidCredentialStore(context, AndroidCredentialStore.LICENSE_FILE, AndroidCredentialStore.LICENSE_KEY_ALIAS)
+        runBlocking { store.clear() }
+        val archives = listOf("ES", "NQ", "GC", "CL", "MES", "MNQ", "MGC", "MCL")
+            .flatMap { listOf(it + "_1min.kxz", it + "_1day.kxz") }
+        for (name in archives) {
+            context.assets.openFd("replay-data/" + name).use { fd ->
+                check(fd.length > 8L)
+                fd.createInputStream().use { input ->
+                    val header = ByteArray(8)
+                    java.io.DataInputStream(input).readFully(header)
+                    assertEquals("UTKXZ002", header.decodeToString())
+                }
+            }
+        }
+        val code = requireNotNull(InstrumentationRegistry.getArguments().getString("activation"))
+        lateinit var runtime: TradingRuntime
+        lateinit var gate: com.unitrading.app.LicenseController
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitText("输入授权码")
+            idle()
+            fun submitActivation(value: String) {
+                setTestQuantity(value)
+                // The IME can hide the button from the accessibility tree after a retry.
+                scenario.onActivity { activity ->
+                    val window = activity.window
+                    androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                        .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+                }
+                SystemClock.sleep(650)
+                idle()
+                if (node("验证并进入") == null) scrollTicketTo("验证并进入")
+                tap("验证并进入")
+            }
+            scenario.onActivity { activity ->
+                val model = androidx.lifecycle.ViewModelProvider(activity)[TradingRuntimeModel::class.java]
+                runtime = model.runtime
+                gate = model.license
+            }
+            submitActivation(code)
+            awaitText("登录交易账户")
+            idle()
+            assertEquals(com.unitrading.app.LicenseStatus.ACTIVE, gate.state.value.status)
+            val again = com.unitrading.app.LicenseController(store)
+            runBlocking { again.load() }
+            assertEquals(com.unitrading.app.LicenseStatus.ACTIVE, again.state.value.status)
+            assertFalse(runBlocking { store.read()!! }.contains(code))
+            val source = TradingRuntime(MemorySnapshotStore(), includeDemoBrokers = true).registry.plugins.first()
+            val contract = source.instruments.first()
+            val continuous = contract.copy(symbol = "@MES", isContinuous = true, tradeSymbol = null, quoteSymbol = null)
+            val fixture = object : BrokerPlugin by source {
+                override val descriptor = source.descriptor.copy(id = "tradovate-demo-42", name = "Tradovate",
+                    environment = BrokerEnvironment.REMOTE_DEMO)
+                override val instruments = listOf(continuous)
+                override val catalog = MutableStateFlow(BrokerCatalog(instruments, source.accounts))
+                override fun history(symbol: String, timeframe: Timeframe) = source.history(contract.symbol, timeframe)
+            }
+            scenario.moveToState(Lifecycle.State.CREATED)
+            instrumentation.runOnMainSync { runtime.registry.register(fixture) }
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            awaitNode("拖动图表平移", description = true)
+            awaitNode("连接状态：已连接，点击查看详情", description = true)
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            SystemClock.sleep(8000)
+            idle()
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            assertNull(node("登录交易账户"))
+            awaitNode("拖动图表平移", description = true)
+            awaitNode("连接状态：已连接，点击查看详情", description = true)
+        }
+    }
+
     @Test fun restoredActivationOpensBrokerLogin() {
         check(instrumentation.targetContext.packageName.endsWith(".credentialtest"))
         prepareSyntheticLicense()
