@@ -13,28 +13,49 @@ var baseTicks = map[string]int64{"NQ": 80000, "MNQ": 80000, "ES": 22000, "MES": 
 type generator struct {
 	stream md.Stream
 	base   int64
-	seq    uint64
+}
+
+func newGenerator(key instrument) *generator {
+	base := baseTicks[key.symbol]
+	// Distinct price bands make accidental cross-feed routing visible.
+	if key.feed == "tdv" {
+		base += 100
+	}
+	return &generator{base: base}
 }
 
 func newGenerators() map[instrument]*generator {
 	sources := make(map[instrument]*generator)
-	for symbol, price := range baseTicks {
-		sources[instrument{"rim", symbol}] = &generator{base: price}
-		// Distinct price bands make accidental cross-feed routing visible.
-		sources[instrument{"tdv", symbol}] = &generator{base: price + 100}
+	for symbol := range baseTicks {
+		for _, feed := range []string{"rim", "tdv"} {
+			key := instrument{feed, symbol}
+			sources[key] = newGenerator(key)
+		}
 	}
 	return sources
+}
+
+// The mock emits two trades per window at 5ms and 30ms. Address them
+// by event time so prior days can be reproduced without a per-user cache.
+const tradePeriod = int64(md.BatchWidth) / 2
+
+func (g *generator) trade(index int64) md.Trade {
+	seq := uint64(index) + 1
+	side := md.Buy
+	if index%2 == 1 {
+		side = md.Sell
+	}
+	return md.Trade{
+		Seq: seq, UnixNanos: index*tradePeriod + int64(5*time.Millisecond),
+		PriceTicks: g.base + int64(seq%9) - 4, Quantity: 1 + seq%5, Aggressor: side,
+	}
 }
 
 // Generate one complete window once per feed/symbol, shared by TL and
 // native subscribers. Both channels consume exactly the same trades.
 func (g *generator) next(start int64) (md.Batch, error) {
-	for i, offset := range []time.Duration{5 * time.Millisecond, 30 * time.Millisecond} {
-		g.seq++
-		trade := md.Trade{
-			Seq: g.seq, UnixNanos: start + int64(offset),
-			PriceTicks: g.base + int64(g.seq%9) - 4, Quantity: 1 + g.seq%5, Aggressor: []md.Side{md.Buy, md.Sell}[i],
-		}
+	for i := int64(0); i < 2; i++ {
+		trade := g.trade(start/tradePeriod + i)
 		if _, err := g.stream.Push(trade); err != nil {
 			return md.Batch{}, err
 		}
@@ -47,7 +68,18 @@ func (g *generator) next(start int64) (md.Batch, error) {
 func (s *Server) Run(ctx context.Context) error {
 	sources := newGenerators()
 	batches := make(map[instrument]md.Batch)
-	start := time.Now().Truncate(md.BatchWidth).UnixNano()
+	s.mu.Lock()
+	start := s.historyEnd
+	s.mu.Unlock()
+	// Seed the partial second so the first live candle includes trades
+	// preceding startup, exactly as it will appear in closed history.
+	for _, g := range sources {
+		for t := start - start%int64(time.Second); t < start; t += int64(md.BatchWidth) {
+			if _, err := g.next(t); err != nil {
+				return err
+			}
+		}
+	}
 	ticker := time.NewTicker(md.BatchWidth)
 	defer ticker.Stop()
 	for {

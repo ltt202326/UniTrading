@@ -24,7 +24,12 @@ type fixture struct {
 
 func setup(t *testing.T, tdv string) *fixture {
 	t.Helper()
-	s, err := New(token, tdv)
+	return setupWithLimits(t, tdv, HistoryLimits{MaxBars, MaxTicks})
+}
+
+func setupWithLimits(t *testing.T, tdv string, limits HistoryLimits) *fixture {
+	t.Helper()
+	s, err := NewWithLimits(token, tdv, limits)
 	if err != nil {
 		t.Fatal(err)
 	}

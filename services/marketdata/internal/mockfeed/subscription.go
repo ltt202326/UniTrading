@@ -29,10 +29,11 @@ type command struct {
 
 type reply struct {
 	command
-	Error    string `json:"error,omitempty"`
-	Session  string `json:"session,omitempty"`
-	TickSize string `json:"tickSize,omitempty"`
-	Mock     bool   `json:"mock"`
+	Error         string `json:"error,omitempty"`
+	Session       string `json:"session,omitempty"`
+	TickSize      string `json:"tickSize,omitempty"`
+	HistoryCursor string `json:"historyCursor,omitempty"`
+	Mock          bool   `json:"mock"`
 }
 
 func (s *Server) control(p *peer, kind int, data []byte) {
@@ -73,6 +74,20 @@ func (s *Server) apply(p *peer, c command) reply {
 		return reply{Error: "invalid_command"}
 	}
 
+	if problem := c.resolve(p.allowed); problem != "" {
+		return reply{Error: problem}
+	}
+	sub := subscription{key: instrument{c.Feed, c.Symbol}}
+	if c.Channel == "bars" {
+		sub.candles = md.NewCandleEncoder(c.ID)
+	}
+	p.subs[c.ID] = sub
+	c.Op = "subscribed"
+	return reply{command: c, Session: s.session, TickSize: "0.25", HistoryCursor: s.cursor(c, s.historyEnd/c.period())}
+}
+
+// The same feed selection and authorization rules apply to HTTPS and WSS.
+func (c *command) resolve(allowed map[string]bool) string {
 	// Traders Launch (Hyperprop) uses the user's explicitly selected chart
 	// feed. Never use the trading broker to infer or expand feed permission.
 	switch c.Broker {
@@ -81,37 +96,38 @@ func (s *Server) apply(p *peer, c command) reply {
 			c.Feed = c.Broker
 		}
 		if c.Feed != c.Broker {
-			return reply{Error: "invalid_feed"}
+			return "invalid_feed"
 		}
 	case "tl":
 		if c.Feed != "rim" && c.Feed != "tdv" {
-			return reply{Error: "invalid_feed"}
+			return "invalid_feed"
 		}
 	default:
-		return reply{Error: "invalid_broker"}
+		return "invalid_broker"
 	}
-	if !p.allowed[c.Feed] {
-		return reply{Error: "forbidden_feed"}
+	if !allowed[c.Feed] {
+		return "forbidden_feed"
 	}
 	if _, ok := baseTicks[c.Symbol]; !ok {
-		return reply{Error: "invalid_symbol"}
+		return "invalid_symbol"
 	}
-	sub := subscription{key: instrument{c.Feed, c.Symbol}}
-	switch c.Channel {
-	case "bars":
-		sub.candles = md.NewCandleEncoder(c.ID)
-	case "ticks":
-	default:
-		return reply{Error: "invalid_channel"}
+	if c.Channel != "bars" && c.Channel != "ticks" {
+		return "invalid_channel"
 	}
-	p.subs[c.ID] = sub
-	c.Op = "subscribed"
-	return reply{command: c, Session: s.session, TickSize: "0.25"}
+	return ""
 }
 
 func (s *Server) publish(batches map[instrument]md.Batch) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Mock sources advance together. Freeze the history boundary before
+	// another subscriber can join, including when no client is connected.
+	for _, b := range batches {
+		if len(b.Trades) > 0 {
+			s.historyEnd = b.StartNanos + int64(md.BatchWidth)
+			break
+		}
+	}
 	for p := range s.clients {
 		for id, sub := range p.subs {
 			b, ok := batches[sub.key]

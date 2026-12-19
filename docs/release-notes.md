@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 模拟行情服务器支持 HTTPS 分页查询历史成交和已收盘秒线，按请求限制条数，并通过订阅游标衔接实时行情。
+
 - 新增独立的模拟行情 WSS 服务，支持 Rithmic、Tradovate 和 TL 所选图表源的逐笔与秒线订阅。客户端交易流程保持不变。
 
 - 行情原型新增逐笔与秒线二进制协议，使用 Go 编码和 Kotlin 解码交叉核对模拟成交。尚未接入实时行情。
@@ -35,6 +37,8 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- The mock feed now serves paginated tick and closed one-second bar history over HTTPS, with per-request limits and a cursor aligned to the live subscription.
 
 - Added a standalone mock WSS service for tick and one-second bar subscriptions from simulated Rithmic, Tradovate and TL-selected chart feeds. Client trading flows are unchanged.
 

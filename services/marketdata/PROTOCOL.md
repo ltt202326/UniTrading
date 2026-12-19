@@ -17,13 +17,34 @@ WSS 请求路径为 `/v1/mock`，握手时发送 `Authorization: Bearer <测试�
 - 仅支持模拟品种 ES、MES、NQ、MNQ。ticks 和 bars 使用独立编号。成功响应先于该订阅首帧，示例如下。
 
 ```json
-{"op":"subscribed","id":3,"broker":"tl","feed":"tdv","symbol":"NQ","channel":"ticks","session":"mock-123","tickSize":"0.25","mock":true}
+{"op":"subscribed","id":3,"broker":"tl","feed":"tdv","symbol":"NQ","channel":"ticks","session":"mock-123","tickSize":"0.25","historyCursor":"mock-123.tdv.NQ.ticks.4000","mock":true}
 {"op":"unsubscribed","id":3,"mock":true}
 {"op":"error","id":3,"error":"forbidden_feed","mock":true}
 ```
 
 - session 标记本次服务进程的模拟时段。每个订阅都用独立解码器。切源时先退订，收到 unsubscribed 后丢弃旧基准并重新订阅。旧帧只可能排在退订确认前。新订阅从下一非空批开始，秒线首帧包含该秒至今的完整累计值。
 - 服务最多允许 256 个连接，超额返回 HTTP 503。每连接发送队列最多 128 条，写超时 3 秒，服务每 15 秒发送 Ping，45 秒内需收到 Pong。队列满时断开该连接并尝试发送关闭码 1013，不跳过增量继续推送。连接上限仅用于控制资源，未经容量压测。
+
+## 历史查询
+
+HTTPS GET `/v1/mock/history` 使用和 WSS 一样的 Authorization 请求头，每页独立校验权限。返回 JSON，可用 `Accept-Encoding: gzip` 请求压缩。实时二进制协议保持不变。
+
+| 查询参数 | 约定 |
+|---|---|
+| broker、feed、symbol、channel | 与订阅规则相同，TL 必须指定 feed |
+| limit | 可选正整数，省略时使用服务端当前上限。bars 最多 1,000 根完整秒线，ticks 最多 5,000 笔。服务端可以调低 |
+| cursor | 可选的排他上界，客户端应原样回传。绑定服务会话、源、品种和通道 |
+
+每页按时间升序排列。无游标时从最新已发布的成交或最近收盘的完整秒线往前取。返回 nextCursor 时可继续拉更早的一页，拼接在现有数据前面。到达起点时省略 nextCursor。count 为 0 时不含数据数组。以下为单笔示例。
+
+```json
+{"mock":true,"session":"mock-123","feed":"tdv","symbol":"NQ","channel":"ticks","tickSize":"0.25","maxLimit":5000,"count":1,"nextCursor":"mock-123.tdv.NQ.ticks.3999","ticks":[{"sequence":"4000","unixNanos":"99980000000","priceTicks":80100,"quantity":1,"side":2}]}
+```
+
+- ticks 包含 sequence、unixNanos、priceTicks、quantity、side（0 未知、1 买、2 卖）。bars 包含 startNanos、open、high、low、close、volume。所有价格是整数 Tick，纳秒和序号用十进制字符串保留精度。
+- 首次衔接时先订阅并暂存实时帧。使用 subscribed 的 historyCursor 请求历史，最后一笔序号应紧接实时首笔之前。历史秒线截止到实时首帧所在秒之前，当前秒以实时完整快照为准。切源或重连后使用新的订阅游标。
+- 非法或超额 limit 返回 HTTP 400 和 `{"error":"invalid_limit","maxLimit":1000}`（示例为默认秒线配置）。重复参数、未知字段、错误会话或游标越界同样返回 400。令牌无效返回 401，源未授权返回 403，超出滚动 7 天范围的旧游标返回 410。历史槽位已满时返回 503 并提示 Retry-After，禁止无间隔重试。
+- 模拟服务按源和品种使用同一套确定性成交生成规则。历史游标只标记数据位置，不能授予行情访问权限。生产缓存、交易日切换和重连补齐仍留在第 4 步。
 
 ## 公共头
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	md "unitrading/marketdata"
 )
 
 const (
@@ -25,6 +26,9 @@ type Server struct {
 	rimToken, tdvToken string
 	session            string
 	slots              chan struct{}
+	historySlots       chan struct{}
+	limits             HistoryLimits
+	historyEnd         int64 // exclusive, aligned to the next live event window, guarded by mu
 
 	// Serialize control responses and batches so that ack boundaries are
 	// unambiguous even when a client immediately reuses a stream ID.
@@ -50,6 +54,13 @@ type peer struct {
 // New accepts independent test grants. Assign the same random token to both
 // feeds to exercise mixed subscriptions on a single connection.
 func New(rimToken, tdvToken string) (*Server, error) {
+	return NewWithLimits(rimToken, tdvToken, HistoryLimits{MaxBars, MaxTicks})
+}
+
+func NewWithLimits(rimToken, tdvToken string, limits HistoryLimits) (*Server, error) {
+	if limits.Bars < 1 || limits.Bars > MaxBars || limits.Ticks < 1 || limits.Ticks > MaxTicks {
+		return nil, errors.New("invalid mock history limits")
+	}
 	for _, token := range []string{rimToken, tdvToken} {
 		if token != "" && (len(token) < 32 || len(token) > 256 || strings.ContainsAny(token, " \r\n\t")) {
 			return nil, errors.New("mock tokens must be 32–256 characters without whitespace")
@@ -58,15 +69,18 @@ func New(rimToken, tdvToken string) (*Server, error) {
 	if rimToken == "" && tdvToken == "" {
 		return nil, errors.New("configure MD_MOCK_RIM_TOKEN or MD_MOCK_TDV_TOKEN")
 	}
+	now := time.Now()
 	return &Server{
 		rimToken: rimToken, tdvToken: tdvToken,
-		session: "mock-" + strconv.FormatInt(time.Now().UnixNano(), 10),
-		slots:   make(chan struct{}, maxClients), clients: make(map[*peer]struct{}),
+		session: "mock-" + strconv.FormatInt(now.UnixNano(), 10),
+		limits:  limits, historySlots: make(chan struct{}, 8), historyEnd: now.Truncate(md.BatchWidth).UnixNano(),
+		slots: make(chan struct{}, maxClients), clients: make(map[*peer]struct{}),
 	}, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/v1/mock" || r.Method != http.MethodGet || r.URL.RawQuery != "" || r.TLS == nil {
+	history := r.URL.Path == "/v1/mock/history"
+	if (!history && (r.URL.Path != "/v1/mock" || r.URL.RawQuery != "")) || r.Method != http.MethodGet || r.TLS == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -78,6 +92,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok || token == "" || len(r.Header.Values("Authorization")) != 1 || (!allowed["rim"] && !allowed["tdv"]) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if history {
+		s.serveHistory(w, r, allowed)
 		return
 	}
 	select {
