@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 新增独立的模拟行情 WSS 服务，支持 Rithmic、Tradovate 和 TL 所选图表源的逐笔与秒线订阅。客户端交易流程保持不变。
+
 - 行情原型新增逐笔与秒线二进制协议，使用 Go 编码和 Kotlin 解码交叉核对模拟成交。尚未接入实时行情。
 
 - 新增独立的 Go 行情原型，用模拟逐笔成交验证 50 毫秒分批和 1 秒 K 线合成。客户端暂未接入。
@@ -33,6 +35,8 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Added a standalone mock WSS service for tick and one-second bar subscriptions from simulated Rithmic, Tradovate and TL-selected chart feeds. Client trading flows are unchanged.
 
 - Added binary trade and one-second candle frames to the market data prototype. Simulated data is cross-checked between the Go encoder and Kotlin decoder. Live feeds remain disconnected.
 

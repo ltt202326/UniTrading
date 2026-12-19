@@ -1,0 +1,138 @@
+package mockfeed
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+
+	"github.com/gorilla/websocket"
+	md "unitrading/marketdata"
+)
+
+const maxSubscriptions = 32
+
+type instrument struct{ feed, symbol string }
+
+type subscription struct {
+	key     instrument
+	candles *md.CandleEncoder // nil for ticks
+}
+
+type command struct {
+	Op      string `json:"op"`
+	ID      uint16 `json:"id"`
+	Broker  string `json:"broker,omitempty"`
+	Feed    string `json:"feed,omitempty"`
+	Symbol  string `json:"symbol,omitempty"`
+	Channel string `json:"channel,omitempty"`
+}
+
+type reply struct {
+	command
+	Error    string `json:"error,omitempty"`
+	Session  string `json:"session,omitempty"`
+	TickSize string `json:"tickSize,omitempty"`
+	Mock     bool   `json:"mock"`
+}
+
+func (s *Server) control(p *peer, kind int, data []byte) {
+	var c command
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	var result reply
+	if kind != websocket.TextMessage || d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.ID == 0 {
+		result.Error = "invalid_command"
+	} else {
+		result = s.apply(p, c)
+	}
+	if result.Error != "" {
+		result.command = command{Op: "error", ID: c.ID}
+	}
+	result.Mock = true
+	payload, _ := json.Marshal(result)
+	s.enqueue(p, message{websocket.TextMessage, payload})
+}
+
+func (s *Server) apply(p *peer, c command) reply {
+	_, exists := p.subs[c.ID]
+	switch c.Op {
+	case "unsubscribe":
+		if !exists {
+			return reply{Error: "unknown_id"}
+		}
+		delete(p.subs, c.ID)
+		return reply{command: command{Op: "unsubscribed", ID: c.ID}}
+	case "subscribe":
+		if exists {
+			return reply{Error: "id_in_use"}
+		}
+		if len(p.subs) >= maxSubscriptions {
+			return reply{Error: "subscription_limit"}
+		}
+	default:
+		return reply{Error: "invalid_command"}
+	}
+
+	// Traders Launch (Hyperprop) uses the user's explicitly selected chart
+	// feed. Never use the trading broker to infer or expand feed permission.
+	switch c.Broker {
+	case "rim", "tdv":
+		if c.Feed == "" {
+			c.Feed = c.Broker
+		}
+		if c.Feed != c.Broker {
+			return reply{Error: "invalid_feed"}
+		}
+	case "tl":
+		if c.Feed != "rim" && c.Feed != "tdv" {
+			return reply{Error: "invalid_feed"}
+		}
+	default:
+		return reply{Error: "invalid_broker"}
+	}
+	if !p.allowed[c.Feed] {
+		return reply{Error: "forbidden_feed"}
+	}
+	if _, ok := baseTicks[c.Symbol]; !ok {
+		return reply{Error: "invalid_symbol"}
+	}
+	sub := subscription{key: instrument{c.Feed, c.Symbol}}
+	switch c.Channel {
+	case "bars":
+		sub.candles = md.NewCandleEncoder(c.ID)
+	case "ticks":
+	default:
+		return reply{Error: "invalid_channel"}
+	}
+	p.subs[c.ID] = sub
+	c.Op = "subscribed"
+	return reply{command: c, Session: s.session, TickSize: "0.25"}
+}
+
+func (s *Server) publish(batches map[instrument]md.Batch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for p := range s.clients {
+		for id, sub := range p.subs {
+			b, ok := batches[sub.key]
+			if !ok || len(b.Trades) == 0 {
+				continue
+			}
+			var payload []byte
+			var err error
+			if sub.candles != nil {
+				payload, err = sub.candles.Encode(b, false)
+			} else {
+				payload, err = md.EncodeTrades(id, b)
+			}
+			if err != nil {
+				s.remove(p, websocket.CloseInternalServerErr)
+				break
+			}
+			s.enqueue(p, message{websocket.BinaryMessage, payload})
+			if _, active := s.clients[p]; !active {
+				break
+			}
+		}
+	}
+}
