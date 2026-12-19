@@ -69,10 +69,10 @@ func TestHistoryQuotas(t *testing.T) {
 	for _, extra := range []string{"&limit=1&limit=2", "&limit=", "&all=true", "&token=test", "&cursor="} {
 		f.fetch(t, ticksQuery+extra, token, 400, "invalid_query")
 	}
-	if _, err := NewWithLimits(token, "", HistoryLimits{MaxBars, MaxTicks + 1}); err == nil {
+	if _, err := NewWithLimits(token, "", HistoryLimits{Bars: MaxBars, Ticks: MaxTicks + 1}); err == nil {
 		t.Fatal("accepted unsafe cap")
 	}
-	if _, err := NewWithLimits(token, "", HistoryLimits{0, 1}); err == nil {
+	if _, err := NewWithLimits(token, "", HistoryLimits{Bars: 0, Ticks: 1}); err == nil {
 		t.Fatal("accepted zero cap")
 	}
 }

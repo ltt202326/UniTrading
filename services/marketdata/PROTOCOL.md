@@ -8,7 +8,7 @@ WSS 请求路径为 `/v1/mock`，握手时发送 `Authorization: Bearer <测试�
 
 ```json
 {"op":"subscribe","id":1,"broker":"rim","symbol":"ES","channel":"ticks"}
-{"op":"subscribe","id":2,"broker":"tdv","symbol":"NQ","channel":"bars"}
+{"op":"subscribe","id":2,"broker":"tdv","symbol":"NQ","channel":"bars","timeframe":"1m"}
 {"op":"subscribe","id":3,"broker":"tl","feed":"tdv","symbol":"NQ","channel":"ticks"}
 {"op":"unsubscribe","id":3}
 ```
@@ -32,18 +32,20 @@ HTTPS GET `/v1/mock/history` 使用和 WSS 一样的 Authorization 请求头，�
 | 查询参数 | 约定 |
 |---|---|
 | broker、feed、symbol、channel | 与订阅规则相同，TL 必须指定 feed |
-| limit | 可选正整数，省略时使用服务端当前上限。bars 最多 1,000 根完整秒线，ticks 最多 5,000 笔。服务端可以调低 |
-| cursor | 可选的排他上界，客户端应原样回传。绑定服务会话、源、品种和通道 |
+| timeframe | bars 的历史周期，默认 1s。正整数后接 s、m、h 或 d，最长 366 天。ticks 不接受此参数 |
+| limit | 可选正整数，省略时使用当前周期单页上限。每页最多 1,000 根 K 线或 5,000 笔 Tick，具体见[周期限制](README.md#历史行情) |
+| cursor | 可选的排他上界，客户端应原样回传。绑定服务会话、源、品种、通道和实际周期 |
 
-每页按时间升序排列。无游标时从最新已发布的成交或最近收盘的完整秒线往前取。返回 nextCursor 时可继续拉更早的一页，拼接在现有数据前面。到达起点时省略 nextCursor。count 为 0 时不含数据数组。以下为单笔示例。
+每页按时间升序排列。无游标时从最新已发布的成交或最近收盘的指定周期 K 线往前取。返回 nextCursor 时可继续拉更早的一页，拼接在现有数据前面。到达起点时省略 nextCursor。count 为 0 时不含数据数组。K 线页的 timeframe 表示请求的周期，maxLimit 为单页上限，maxHistory 为滚动回看上限。以下为单笔成交示例。
 
 ```json
 {"mock":true,"session":"mock-123","feed":"tdv","symbol":"NQ","channel":"ticks","tickSize":"0.25","maxLimit":5000,"count":1,"nextCursor":"mock-123.tdv.NQ.ticks.3999","ticks":[{"sequence":"4000","unixNanos":"99980000000","priceTicks":80100,"quantity":1,"side":2}]}
 ```
 
 - ticks 包含 sequence、unixNanos、priceTicks、quantity、side（0 未知、1 买、2 卖）。bars 包含 startNanos、open、high、low、close、volume。所有价格是整数 Tick，纳秒和序号用十进制字符串保留精度。
-- 首次衔接时先订阅并暂存实时帧。使用 subscribed 的 historyCursor 请求历史，最后一笔序号应紧接实时首笔之前。历史秒线截止到实时首帧所在秒之前，当前秒以实时完整快照为准。切源或重连后使用新的订阅游标。
-- 非法或超额 limit 返回 HTTP 400 和 `{"error":"invalid_limit","maxLimit":1000}`（示例为默认秒线配置）。重复参数、未知字段、错误会话或游标越界同样返回 400。令牌无效返回 401，源未授权返回 403，超出滚动 7 天范围的旧游标返回 410。历史槽位已满时返回 503 并提示 Retry-After，禁止无间隔重试。
+- 首次衔接时先订阅并暂存实时帧。使用 subscribed 的 historyCursor 请求历史，最后一笔序号应紧接实时首笔之前。订阅 bars 时也传相同的 timeframe，历史页只含已收盘的该周期 K 线。实时二进制帧仍为秒线更新。切源或重连后使用新的订阅游标。
+- 例如在 12:34:17.650 订阅 1m，历史页最后一根从 12:33:00 开始。订阅确认的 historyPrefix 是当前分钟已结束的 17 秒合成的一条 OHLCV，没有已完成秒时省略。将这条前缀与 12:34:17 起的实时秒线合并，同一秒按时间键覆盖更新。前缀只合并一次。
+- 非法或超额 limit 返回 HTTP 400 和 `{"error":"invalid_limit","maxLimit":1000}`（示例为默认秒线配置）。重复参数、未知字段、错误会话或游标越界同样返回 400。令牌无效返回 401，源未授权返回 403，超出本周期回看范围的旧游标返回 410。历史槽位已满时返回 503 并提示 Retry-After，禁止无间隔重试。
 - 模拟服务按源和品种使用同一套确定性成交生成规则。历史游标只标记数据位置，不能授予行情访问权限。生产缓存、交易日切换和重连补齐仍留在第 4 步。
 
 ## 公共头

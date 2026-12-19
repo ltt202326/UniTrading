@@ -32,19 +32,29 @@ go run ./cmd/mockfeed -cert /path/to/cert.pem -key /path/to/key.pem
 
 ## 历史行情
 
-通过 `GET /v1/mock/history` 单独拉取历史，支持最近 7 × 24 小时的连续模拟行情。服务根据事件时间按需生成样本，启动后可直接查询前几天的数据。模拟时间包含周末和休市时段，尚未实现真实交易日历或落盘。移动端和桌面端将在第 5 步接入。
+通过 `GET /v1/mock/history` 按需拉取历史。指定 `timeframe=1m&limit=100` 时，服务只返回最多 100 根已收盘的 1 分钟 K 线。每个周期独立限制单页条数和向前翻页可见的最近 K 线数量。默认配置如下。
 
-| 类型 | 默认单次上限 | 启动时调低的示例 |
-|---|---:|---|
-| bars | 1,000 根已收盘的 1 秒 K 线 | `-history-bars 500` |
-| ticks | 5,000 笔成交 | `-history-ticks 2000` |
+| 周期 | 每次最多 | 最远回看 |
+|---|---:|---:|
+| 1s | 1,000 根 | 10,000 根 |
+| 大于 1s 且小于 1m | 1,000 根 | 15,000 根 |
+| 1m | 1,000 根 | 20,000 根 |
+| 大于 1m 且小于 30m | 800 根 | 12,000 根 |
+| 30m 至不足 1h | 600 根 | 8,000 根 |
+| 1h 至不足 1d | 500 根 | 5,000 根 |
+| 1d 及以上 | 300 根 | 2,000 根 |
+| ticks | 5,000 笔 | 7 × 24 小时 |
+
+启动时可用 `-history-periods '1m:500:10000,5m:300:6000'` 分别设置周期、单页上限和回看根数。不同写法的同一周期共用限制，如 60s 和 1m。全局参数 `-history-bars` 最多允许每页 1,000 根，与周期配置取较小值。`-history-ticks` 可调低逐笔单页上限。
+
+模拟服务在 Unix 时间轴上按周期对齐，按需生成连续样本，最早从 Unix 纪元开始。样本包含周末和休市时段。真实交易所日历、时段切分和落盘留在第 4 步。移动端和桌面端将在第 5 步接入。
 
 每个请求只查一个源、一个品种和一个通道。上限按返回条数计算，允许分页，没有按人或按日累计的配额。服务器最多同时处理 8 个历史请求，独立于 WSS 连接数。下例使用与 WSS 一致的测试令牌和本机测试证书。
 
 ```sh
 curl --compressed --cacert /path/to/cert.pem \
   -H "Authorization: Bearer $MD_MOCK_RIM_TOKEN" \
-  'https://127.0.0.1:8443/v1/mock/history?broker=tl&feed=rim&symbol=NQ&channel=bars&limit=100'
+  'https://127.0.0.1:8443/v1/mock/history?broker=tl&feed=rim&symbol=NQ&channel=bars&timeframe=1m&limit=100'
 ```
 
 向前翻页时，保持查询条件不变并追加 `&cursor=<nextCursor>`。与实时数据衔接时首个请求使用订阅确认的 historyCursor。详见[历史查询协议](PROTOCOL.md#历史查询)。

@@ -2,7 +2,7 @@
 
 ## 简体中文
 
-- 模拟行情服务器支持 HTTPS 分页查询历史成交和已收盘秒线，按请求限制条数，并通过订阅游标衔接实时行情。
+- 模拟行情服务器按所选周期提供已收盘的历史 K 线，分别限制单次条数和最大回看根数。历史成交支持独立分页，订阅游标可衔接实时行情。
 
 - 新增独立的模拟行情 WSS 服务，支持 Rithmic、Tradovate 和 TL 所选图表源的逐笔与秒线订阅。客户端交易流程保持不变。
 
@@ -38,7 +38,7 @@
 
 ## English
 
-- The mock feed now serves paginated tick and closed one-second bar history over HTTPS, with per-request limits and a cursor aligned to the live subscription.
+- The mock feed now serves closed bars at the requested interval with separate page and lookback limits per interval. Tick history has independent pagination. Both use cursors aligned to live subscriptions.
 
 - Added a standalone mock WSS service for tick and one-second bar subscriptions from simulated Rithmic, Tradovate and TL-selected chart feeds. Client trading flows are unchanged.
 

@@ -28,6 +28,7 @@ type Server struct {
 	slots              chan struct{}
 	historySlots       chan struct{}
 	limits             HistoryLimits
+	periods            map[int64]barQuota
 	historyEnd         int64 // exclusive, aligned to the next live event window, guarded by mu
 
 	// Serialize control responses and batches so that ack boundaries are
@@ -54,7 +55,7 @@ type peer struct {
 // New accepts independent test grants. Assign the same random token to both
 // feeds to exercise mixed subscriptions on a single connection.
 func New(rimToken, tdvToken string) (*Server, error) {
-	return NewWithLimits(rimToken, tdvToken, HistoryLimits{MaxBars, MaxTicks})
+	return NewWithLimits(rimToken, tdvToken, HistoryLimits{Bars: MaxBars, Ticks: MaxTicks})
 }
 
 func NewWithLimits(rimToken, tdvToken string, limits HistoryLimits) (*Server, error) {
@@ -69,11 +70,15 @@ func NewWithLimits(rimToken, tdvToken string, limits HistoryLimits) (*Server, er
 	if rimToken == "" && tdvToken == "" {
 		return nil, errors.New("configure MD_MOCK_RIM_TOKEN or MD_MOCK_TDV_TOKEN")
 	}
+	periods, err := parseOverrides(limits.Periods)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	return &Server{
 		rimToken: rimToken, tdvToken: tdvToken,
 		session: "mock-" + strconv.FormatInt(now.UnixNano(), 10),
-		limits:  limits, historySlots: make(chan struct{}, 8), historyEnd: now.Truncate(md.BatchWidth).UnixNano(),
+		limits:  limits, periods: periods, historySlots: make(chan struct{}, 8), historyEnd: now.Truncate(md.BatchWidth).UnixNano(),
 		slots: make(chan struct{}, maxClients), clients: make(map[*peer]struct{}),
 	}, nil
 }

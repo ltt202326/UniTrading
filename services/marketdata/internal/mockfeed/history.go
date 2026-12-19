@@ -19,9 +19,14 @@ const (
 	mockHistorySpan = 7 * 24 * time.Hour
 )
 
-type HistoryLimits struct{ Bars, Ticks int }
+type HistoryLimits struct {
+	Bars, Ticks int
+	Periods     string
+}
 
 type historyPage struct {
+	Timeframe  string        `json:"timeframe,omitempty"`
+	MaxHistory int           `json:"maxHistory,omitempty"`
 	Mock       bool          `json:"mock"`
 	Session    string        `json:"session"`
 	Feed       string        `json:"feed"`
@@ -55,14 +60,18 @@ type historyBar struct {
 
 func (c command) period() int64 {
 	if c.Channel == "bars" {
-		return int64(time.Second)
+		return c.width
 	}
 	return tradePeriod
 }
 
 // The cursor is a position, never an access grant. Reauthorize every page.
 func (s *Server) cursor(c command, end int64) string {
-	return strings.Join([]string{s.session, c.Feed, c.Symbol, c.Channel, strconv.FormatInt(end, 10)}, ".")
+	channel := c.Channel
+	if channel == "bars" && c.width != int64(time.Second) {
+		channel += "-" + strconv.FormatInt(c.width/int64(time.Second), 10) + "s"
+	}
+	return strings.Join([]string{s.session, c.Feed, c.Symbol, channel, strconv.FormatInt(end, 10)}, ".")
 }
 
 func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed map[string]bool) {
@@ -87,7 +96,7 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed ma
 	}
 	for key, values := range q {
 		switch key {
-		case "broker", "feed", "symbol", "channel", "limit", "cursor":
+		case "broker", "feed", "symbol", "channel", "timeframe", "limit", "cursor":
 		default:
 			fail(400, "invalid_query", 0)
 			return
@@ -97,7 +106,7 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed ma
 			return
 		}
 	}
-	c := command{Broker: q.Get("broker"), Feed: q.Get("feed"), Symbol: q.Get("symbol"), Channel: q.Get("channel")}
+	c := command{Timeframe: q.Get("timeframe"), Broker: q.Get("broker"), Feed: q.Get("feed"), Symbol: q.Get("symbol"), Channel: q.Get("channel")}
 	if problem := c.resolve(allowed); problem != "" {
 		status := http.StatusBadRequest
 		if problem == "forbidden_feed" {
@@ -107,8 +116,12 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed ma
 		return
 	}
 	maxLimit := s.limits.Ticks
+	depth := int64(mockHistorySpan) / tradePeriod
+	var maxHistory int
 	if c.Channel == "bars" {
-		maxLimit = s.limits.Bars
+		quota := s.quota(c.width / int64(time.Second))
+		maxLimit, maxHistory = quota.page, quota.depth
+		depth = int64(maxHistory)
 	}
 	limit := maxLimit
 	if q.Has("limit") {
@@ -128,7 +141,7 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed ma
 		return
 	}
 	end := watermark / c.period()
-	oldest := max(int64(0), end-int64(mockHistorySpan)/c.period())
+	oldest := max(int64(0), end-depth)
 	if cursor := q.Get("cursor"); cursor != "" {
 		pos, err := strconv.ParseInt(cursor[strings.LastIndexByte(cursor, '.')+1:], 10, 64)
 		if err != nil || pos < 0 || pos > end || cursor != s.cursor(c, pos) {
@@ -150,11 +163,11 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed ma
 		fail(503, "history_busy", 0)
 		return
 	}
-	page := historyPage{Mock: true, Session: s.session, Feed: c.Feed, Symbol: c.Symbol, Channel: c.Channel, TickSize: "0.25", MaxLimit: maxLimit, Count: int(end - start)}
+	page := historyPage{Timeframe: c.Timeframe, MaxHistory: maxHistory, Mock: true, Session: s.session, Feed: c.Feed, Symbol: c.Symbol, Channel: c.Channel, TickSize: "0.25", MaxLimit: maxLimit, Count: int(end - start)}
 	if start > oldest {
 		page.NextCursor = s.cursor(c, start)
 	}
-	if err := page.fill(r.Context(), start, end); err != nil {
+	if err := page.fill(r.Context(), start, end, c.period()); err != nil {
 		if r.Context().Err() == nil {
 			fail(500, "history_failed", 0)
 		}
@@ -173,7 +186,7 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed ma
 	json.NewEncoder(w).Encode(page)
 }
 
-func (page *historyPage) fill(ctx context.Context, start, end int64) error {
+func (page *historyPage) fill(ctx context.Context, start, end, width int64) error {
 	g := newGenerator(instrument{page.Feed, page.Symbol})
 	if page.Channel == "ticks" {
 		page.Ticks = make([]historyTick, 0, page.Count)
@@ -187,25 +200,30 @@ func (page *historyPage) fill(ctx context.Context, start, end int64) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			bar, err := g.closedBar(i)
-			if err != nil {
-				return err
-			}
-			page.Bars = append(page.Bars, bar)
+			page.Bars = append(page.Bars, g.aggregate(i*width, (i+1)*width))
 		}
 	}
 	return nil
 }
 
-// Use the live accumulator to prevent history and live OHLCV from drifting.
-func (g *generator) closedBar(second int64) (historyBar, error) {
-	var bar md.Candle
-	for offset := time.Duration(0); offset < time.Second; offset += md.BatchWidth {
-		b, err := g.next(second*int64(time.Second) + int64(offset))
-		if err != nil {
-			return historyBar{}, err
+// Price and quantity in this synthetic source repeat every LCM(9,5)
+// trades. Fold whole cycles in constant space even for multi-day bars.
+// Only the mock generator has this property.
+func (g *generator) aggregate(start, end int64) historyBar {
+	const cycle = int64(45)
+	first, last := start/tradePeriod, end/tradePeriod
+	open := g.trade(first).PriceTicks
+	b := historyBar{StartNanos: start, Open: open, High: open, Low: open, Close: g.trade(last - 1).PriceTicks}
+	count := last - first
+	for i := int64(0); i < min(count, cycle); i++ {
+		t := g.trade(first + i)
+		b.High = max(b.High, t.PriceTicks)
+		b.Low = min(b.Low, t.PriceTicks)
+		repeats := count / cycle
+		if i < count%cycle {
+			repeats++
 		}
-		bar = b.Bar
+		b.Volume += t.Quantity * uint64(repeats)
 	}
-	return historyBar{bar.StartNanos, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume}, nil
+	return b
 }

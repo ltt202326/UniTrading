@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"time"
 
 	"github.com/gorilla/websocket"
 	md "unitrading/marketdata"
@@ -19,21 +20,24 @@ type subscription struct {
 }
 
 type command struct {
-	Op      string `json:"op"`
-	ID      uint16 `json:"id"`
-	Broker  string `json:"broker,omitempty"`
-	Feed    string `json:"feed,omitempty"`
-	Symbol  string `json:"symbol,omitempty"`
-	Channel string `json:"channel,omitempty"`
+	Timeframe string `json:"timeframe,omitempty"`
+	width     int64
+	Op        string `json:"op"`
+	ID        uint16 `json:"id"`
+	Broker    string `json:"broker,omitempty"`
+	Feed      string `json:"feed,omitempty"`
+	Symbol    string `json:"symbol,omitempty"`
+	Channel   string `json:"channel,omitempty"`
 }
 
 type reply struct {
 	command
-	Error         string `json:"error,omitempty"`
-	Session       string `json:"session,omitempty"`
-	TickSize      string `json:"tickSize,omitempty"`
-	HistoryCursor string `json:"historyCursor,omitempty"`
-	Mock          bool   `json:"mock"`
+	Error         string      `json:"error,omitempty"`
+	Session       string      `json:"session,omitempty"`
+	TickSize      string      `json:"tickSize,omitempty"`
+	HistoryPrefix *historyBar `json:"historyPrefix,omitempty"`
+	HistoryCursor string      `json:"historyCursor,omitempty"`
+	Mock          bool        `json:"mock"`
 }
 
 func (s *Server) control(p *peer, kind int, data []byte) {
@@ -83,7 +87,19 @@ func (s *Server) apply(p *peer, c command) reply {
 	}
 	p.subs[c.ID] = sub
 	c.Op = "subscribed"
-	return reply{command: c, Session: s.session, TickSize: "0.25", HistoryCursor: s.cursor(c, s.historyEnd/c.period())}
+	end := s.historyEnd / c.period()
+	result := reply{command: c, Session: s.session, TickSize: "0.25", HistoryCursor: s.cursor(c, end)}
+	// Seed a larger in-progress bar with only completed seconds. The
+	// first live second already includes its own partial volume.
+	if c.Channel == "bars" {
+		start := end * c.period()
+		until := s.historyEnd - s.historyEnd%int64(time.Second)
+		if start < until {
+			b := newGenerator(sub.key).aggregate(start, until)
+			result.HistoryPrefix = &b
+		}
+	}
+	return result
 }
 
 // The same feed selection and authorization rules apply to HTTPS and WSS.
@@ -113,6 +129,9 @@ func (c *command) resolve(allowed map[string]bool) string {
 	}
 	if c.Channel != "bars" && c.Channel != "ticks" {
 		return "invalid_channel"
+	}
+	if !c.normalizePeriod() {
+		return "invalid_timeframe"
 	}
 	return ""
 }
