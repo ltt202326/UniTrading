@@ -2,6 +2,8 @@
 
 ## 简体中文
 
+- 新增模拟行情客户端历史缓存组件，优先复用本地已收盘 K 线，缺失数据按页校验并批量写入。图表接入仍在后续阶段。
+
 - 模拟行情服务器按所选周期提供已收盘的历史 K 线，分别限制单次条数和最大回看根数。历史成交支持独立分页，订阅游标可衔接实时行情。
 
 - 新增独立的模拟行情 WSS 服务，支持 Rithmic、Tradovate 和 TL 所选图表源的逐笔与秒线订阅。客户端交易流程保持不变。
@@ -37,6 +39,8 @@
 - 修复多品种回放切换到常规时段（RTH）后可能停在第一天末尾的问题。共享时钟跳过隔夜和日历标明的休市时段，提前收盘后停止该品种的 RTH K 线更新与模拟撮合。
 
 ## English
+
+- Added a mock feed client cache that reuses closed bars and validates missing data before saving a batch. Chart integration is pending.
 
 - The mock feed now serves closed bars at the requested interval with separate page and lookback limits per interval. Tick history has independent pagination. Both use cursors aligned to live subscriptions.
 

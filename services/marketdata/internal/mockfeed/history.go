@@ -96,7 +96,7 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed ma
 	}
 	for key, values := range q {
 		switch key {
-		case "broker", "feed", "symbol", "channel", "timeframe", "limit", "cursor":
+		case "broker", "feed", "symbol", "channel", "timeframe", "limit", "cursor", "skip":
 		default:
 			fail(400, "invalid_query", 0)
 			return
@@ -153,6 +153,20 @@ func (s *Server) serveHistory(w http.ResponseWriter, r *http.Request, allowed ma
 			return
 		}
 		end = pos
+	}
+	// A cache hit at the newer edge can be skipped relative to the
+	// subscription cursor. Always enforce depth against the live boundary.
+	if q.Has("skip") {
+		skip, err := strconv.ParseInt(q.Get("skip"), 10, 64)
+		if err != nil || skip < 0 || c.Channel != "bars" || !q.Has("cursor") {
+			fail(400, "invalid_skip", 0)
+			return
+		}
+		if skip > end-oldest {
+			fail(410, "history_expired", 0)
+			return
+		}
+		end -= skip
 	}
 	start := max(oldest, end-int64(limit))
 	select {

@@ -178,3 +178,26 @@ func TestHistoryLiveSeam(t *testing.T) {
 	}
 	t.Fatal("completed live candle missing from history")
 }
+
+func TestCacheWindow(t *testing.T) {
+	f := setupWithLimits(t, token, HistoryLimits{Bars: MaxBars, Ticks: MaxTicks, Periods: "1m:5:8"})
+	c := f.connect(t)
+	ack := request(t, c, `{"op":"subscribe","id":1,"broker":"tl","feed":"rim","symbol":"NQ","channel":"bars","timeframe":"1m"}`, "subscribed", "")
+	if ack.MaxLimit != 5 || ack.MaxHistory != 8 || ack.HistoryEndMs <= 0 || ack.HistoryEndMs%60000 != 0 {
+		t.Fatal(ack)
+	}
+	base := barsQuery + "&timeframe=1m&cursor=" + ack.HistoryCursor
+	page := f.fetch(t, base+"&skip=2&limit=3", token, 200, "")
+	if page.Count != 3 || page.Bars[0].StartNanos != (ack.HistoryEndMs-5*60000)*1000000 ||
+		page.Bars[2].StartNanos != (ack.HistoryEndMs-3*60000)*1000000 {
+		t.Fatal(page)
+	}
+	last := f.fetch(t, base+"&skip=7&limit=5", token, 200, "")
+	if last.Count != 1 || last.NextCursor != "" {
+		t.Fatal(last)
+	}
+	f.fetch(t, base+"&skip=9", token, 410, "history_expired")
+	f.fetch(t, base+"&skip=-1", token, 400, "invalid_skip")
+	f.fetch(t, barsQuery+"&skip=1", token, 400, "invalid_skip")
+	f.fetch(t, ticksQuery+"&skip=1", token, 400, "invalid_skip")
+}

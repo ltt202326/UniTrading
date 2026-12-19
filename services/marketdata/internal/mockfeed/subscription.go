@@ -36,6 +36,9 @@ type reply struct {
 	Session       string      `json:"session,omitempty"`
 	TickSize      string      `json:"tickSize,omitempty"`
 	HistoryPrefix *historyBar `json:"historyPrefix,omitempty"`
+	HistoryEndMs  int64       `json:"historyEndMs,omitempty"`
+	MaxLimit      int         `json:"maxLimit,omitempty"`
+	MaxHistory    int         `json:"maxHistory,omitempty"`
 	HistoryCursor string      `json:"historyCursor,omitempty"`
 	Mock          bool        `json:"mock"`
 }
@@ -93,6 +96,10 @@ func (s *Server) apply(p *peer, c command) reply {
 	// first live second already includes its own partial volume.
 	if c.Channel == "bars" {
 		start := end * c.period()
+		quota := s.quota(c.width / int64(time.Second))
+		result.HistoryEndMs = start / int64(time.Millisecond)
+		result.MaxLimit = quota.page
+		result.MaxHistory = quota.depth
 		until := s.historyEnd - s.historyEnd%int64(time.Second)
 		if start < until {
 			b := newGenerator(sub.key).aggregate(start, until)

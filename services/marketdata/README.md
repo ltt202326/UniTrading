@@ -59,6 +59,18 @@ curl --compressed --cacert /path/to/cert.pem \
 
 向前翻页时，保持查询条件不变并追加 `&cursor=<nextCursor>`。与实时数据衔接时首个请求使用订阅确认的 historyCursor。详见[历史查询协议](PROTOCOL.md#历史查询)。
 
+## 整页压缩与历史缓存
+
+[MockBarHistory](../../broker-api/src/commonMain/kotlin/com/unitrading/marketdata/MockBarHistory.kt) 是供第 5 步接线的 Kotlin 共享组件。每个 bars 订阅使用一个读取器。传入原始 subscribed JSON、平台缓存会话（`store.newSession()`）、本地容量和 HTTPS 请求函数。请求函数负责使用同一服务的测试令牌，协商 gzip，检查 HTTP 成功状态并返回解压后的 JSON。以下示例只展示缓存层调用。
+
+```kotlin
+val history = MockBarHistory(subscribedJson, store.newSession(), capacity, getJson)
+val latest = history.load() // 当前周期的一页，优先读本地
+val older = history.load(skip = latest.size)
+```
+
+同一页最多一个 HTTPS 批次，缓存完整时无历史请求。大于单页限额的范围仍需逐页获取。使用客户端存储容量与服务端最大回看根数中的较小值。模拟价格从整数 Tick 按 0.25 的最小变动换成两位小数定点价。图表、账户登录和下单尚未接入本组件。
+
 ## 数据约定
 
 - 每个数据源、实际合约和交易时段使用独立的 Stream。由一个调用方串行写入。换月、换源、交易日切换时，先提交已确认的批次，再重新建立基准。
