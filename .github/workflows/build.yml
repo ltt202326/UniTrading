@@ -38,19 +38,17 @@ jobs:
           echo "9a8249bfec817644e4d32fc4c70374c6f4d8da4b04fdbfe41a7166aba404eed4  base.zip" | shasum -a 256 -c -
           ditto -x -k base.zip pack
           codesign --verify --deep --strict --verbose=2 pack/UniTrading.app
-      - name: 测试 macOS 专属代码
-        run: ./gradlew :composeApp:desktopTest --tests 'com.unitrading.DesktopCredentialStoreTest' --tests 'com.unitrading.KeychainSealTest' --tests 'com.unitrading.DesktopLoginHandoffTest' --tests 'com.unitrading.ui.MacCommunityEntryTest'
+      - name: Test and compile macOS JVM modules
+        run: ./gradlew :composeApp:desktopJar :community-desktop:jar :composeApp:desktopTest --tests 'com.unitrading.DesktopCredentialStoreTest' --tests 'com.unitrading.KeychainSealTest' --tests 'com.unitrading.DesktopLoginHandoffTest' --tests 'com.unitrading.ui.MacCommunityEntryTest'
 
-      - name: Compile desktop application and community JVM modules
-        run: ./gradlew :composeApp:desktopJar :community-desktop:jar
 
       - name: Repackage with original arm64 runtime and verify signatures
         run: |
           set -euo pipefail
           app=pack/UniTrading.app
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 1.9.7
-          lipo -verify_arch arm64 "$app/Contents/MacOS/UniTrading"
-          lipo -verify_arch arm64 "$app/Contents/runtime/Contents/Home/lib/server/libjvm.dylib"
+          lipo "$app/Contents/MacOS/UniTrading" -verify_arch arm64
+          lipo "$app/Contents/runtime/Contents/Home/lib/server/libjvm.dylib" -verify_arch arm64
           python3 - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
@@ -61,7 +59,9 @@ jobs:
               ("extensions/cloud-layout", "community-desktop", "com/unitrading/license/Snapshot$LoginVault.class")]:
               target, = root.glob(name + "-*.jar")
               assert target.name in (root / "UniTrading.cfg").read_text()
-              source, = [f for f in Path(directory,"build/libs").glob(name+"*.jar") if not f.name.endswith(("-sources.jar","-javadoc.jar"))]
+              candidates = list(Path(directory,"build/libs").glob("*.jar"))
+              print(directory, candidates)
+              source, = [f for f in candidates if entry in ZipFile(f).namelist()]
               with ZipFile(source) as new, ZipFile(target) as old:
                   assert new.testzip() is None and entry in new.namelist()
                   if name == "composeApp-desktop":
@@ -70,6 +70,7 @@ jobs:
                   for f in old.namelist():
                       if not f.endswith(("/",".class",".kotlin_module")):
                           assert new.read(f)==old.read(f), f
+              target.unlink()
               copyfile(source,target)
               print(source, "->",target)
           PY
