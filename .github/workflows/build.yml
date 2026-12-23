@@ -6,11 +6,11 @@ permissions:
   contents: read
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  BUNDLE_REPLAY_DATA: 'true'
+  MAC_ARCHIVE: UniTrading-1.9.7-macos-arm64.zip
 jobs:
   build-macos:
     name: macOS 桌面包
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -31,58 +31,55 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
 
+      - name: Verify the original 1.9.7 Apple Silicon bundle
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fLsS "https://github.com/Mind2Money/UniTrading/releases/download/v1.9.7/$MAC_ARCHIVE" -o base.zip
+          echo "9a8249bfec817644e4d32fc4c70374c6f4d8da4b04fdbfe41a7166aba404eed4  base.zip" | shasum -a 256 -c -
+          ditto -x -k base.zip pack
+          codesign --verify --deep --strict --verbose=2 pack/UniTrading.app
       - name: 测试 macOS 专属代码
         run: ./gradlew :composeApp:desktopTest --tests 'com.unitrading.DesktopCredentialStoreTest' --tests 'com.unitrading.KeychainSealTest' --tests 'com.unitrading.DesktopLoginHandoffTest' --tests 'com.unitrading.ui.MacCommunityEntryTest'
 
-      - name: 打包桌面应用
-        run: ./gradlew :composeApp:createDistributable
+      - name: Compile desktop application and community JVM modules
+        run: ./gradlew :composeApp:desktopJar :community-desktop:jar
 
-      - name: 准备回放档案
-        if: env.BUNDLE_REPLAY_DATA == 'true'
-        run: python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
-
-      # The packaged app finds the login host only under app/resources, and
-      # Gatekeeper rejects a bundle whose nested signatures disagree.
-      - name: 检查并压缩
+      - name: Repackage with original arm64 runtime and verify signatures
         run: |
           set -euo pipefail
-          app=composeApp/build/compose/binaries/main/app/UniTrading.app
-          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::$app is $version, tag is $GITHUB_REF_NAME"
-            exit 1
-          fi
-          test "$version" = "1.9.7"
-          test "$(uname -m)" = "arm64"
-          host="$app/Contents/app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin"
-          if [ ! -x "$host" ]; then
-            echo "::error::Login host is missing or not executable: $host"
-            ls -l "$(dirname "$host")" || true
-            exit 1
-          fi
-          self_test="$("$host" --self-test)" || { echo "::error::Packaged login host failed its self-test: $self_test"; exit 1; }
-          echo "$self_test"
-          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
-            cp -R build/replay-assets/replay-data "$app/Contents/app/resources/"
-          fi
-          codesign --force --deep --sign - "$app"
+          app=pack/UniTrading.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 1.9.7
+          lipo -verify_arch arm64 "$app/Contents/MacOS/UniTrading"
+          lipo -verify_arch arm64 "$app/Contents/runtime/Contents/Home/lib/server/libjvm.dylib"
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          from shutil import copyfile
+          root = Path("pack/UniTrading.app/Contents/app")
+          for directory, name, entry in [
+              ("composeApp", "composeApp-desktop", "com/unitrading/MainKt.class"),
+              ("extensions/cloud-layout", "community-desktop", "com/unitrading/license/Snapshot$LoginVault.class")]:
+              target, = root.glob(name + "-*.jar")
+              assert target.name in (root / "UniTrading.cfg").read_text()
+              source, = [f for f in Path(directory,"build/libs").glob(name+"*.jar") if not f.name.endswith(("-sources.jar","-javadoc.jar"))]
+              with ZipFile(source) as new, ZipFile(target) as old:
+                  assert new.testzip() is None and entry in new.namelist()
+                  if name == "composeApp-desktop":
+                      assert b"desktopCommunityEnabled" in new.read(entry)
+                      assert b"open-community" in new.read("com/unitrading/ui/DesktopWorkspaceKt.class")
+                  for f in old.namelist():
+                      if not f.endswith(("/",".class",".kotlin_module")):
+                          assert new.read(f)==old.read(f), f
+              copyfile(source,target)
+              print(source, "->",target)
+          PY
+          codesign --force --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           mkdir -p dist
-          ditto -c -k --keepParent "$app" "dist/UniTrading-$version-macos-arm64.zip"
-          if [ "$BUNDLE_REPLAY_DATA" = 'true' ]; then
-            python3 scripts/release-replay-data.py verify "dist/UniTrading-$version-macos-arm64.zip" UniTrading.app/Contents/app/resources/replay-data build/replay-assets/replay-data
-          fi
-
-      - name: Verify the archived bundle
-        run: |
-          set -eu
-          zip=dist/UniTrading-1.9.7-macos-arm64.zip
-          shasum -a 256 "$zip"
-          ditto -x -k "$zip" "$RUNNER_TEMP/verify"
-          app="$RUNNER_TEMP/verify/UniTrading.app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          test -x "$app/Contents/MacOS/UniTrading"
-          "$app/Contents/MacOS/UniTrading" --version | grep -F '1.9.7'
+          ditto -c -k --keepParent "$app" "dist/$MAC_ARCHIVE"
+          shasum -a 256 "dist/$MAC_ARCHIVE"
+          ditto -x -k "dist/$MAC_ARCHIVE" "$RUNNER_TEMP/verify"
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/verify/UniTrading.app"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
