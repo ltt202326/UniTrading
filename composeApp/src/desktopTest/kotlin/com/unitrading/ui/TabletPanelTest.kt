@@ -28,6 +28,9 @@ class TabletPanelTest {
         assertEquals(840, tabletPanelLimit(1_200, 1_520, false))
         assertEquals(384, tabletPanelLimit(384, 1_520, true))
         assertEquals(280, tabletPanelLimit(384, 400, true))
+        assertEquals(1_216, tabletPanelLimit(2_560, 1_520, false, TabletLargeScale))
+        assertEquals(960, tabletPanelLimit(1_200, 1_520, false, TabletLargeScale))
+        assertEquals(384, tabletPanelLimit(384, 1_520, true, TabletLargeScale))
     }
 
     @OptIn(ExperimentalTestApi::class)

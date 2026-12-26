@@ -2367,7 +2367,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             onCancelPineInputAnchor = inputPick?.let { pick -> { pineInputPick = null; pick.cancel() } },
                             onDeleteIndicator = { id -> scope.launch { indicatorController.update { items -> items.filterNot { it.id == id } } } },
                             objectLayers = runtime.objectLayersForChart(chartId),
-                            onAlerts = if (!hasAlertRail(chartWorkspace))
+                            onAlerts = if (!hasAlertRail(chartWorkspace) && !(tablet && chartFullscreen))
                                 ({ alertEntry = AlertEntry(chartSourceId, chartId, shownInstrument, shownTimeframe, shownQuote) }) else null,
                             alertLevels = liveChartLevels(activeAlerts, runtime, chartFeed, shownInstrument, shownQuote, sourceMarket.revision),
                             alertActions = ChartAlertActions(
@@ -2456,7 +2456,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             if (phoneScreen) chartToolbarEnd(target.takeIf { rangeTicksFor(it) != null }, narrowPhoneCloud)
                         }, phoneLayout = phonePicker,
                         onShare = null,
-                        onAlerts = if (hasAlertRail(workspace)) null else ({ openAlertsFor(target, selectedInstrument, selectedFrame) }),
+                        onAlerts = if (hasAlertRail(workspace) || (tablet && chartFullscreen)) null else ({ openAlertsFor(target, selectedInstrument, selectedFrame) }),
                         chartStyleControl = {
                             ChartStyleMenu(chartPreferences.styleForChart(target), framed = !phoneScreen) { style ->
                                 scope.launch { runtime.chartPreferences.setChartStyleFor(target, style) }
@@ -3026,7 +3026,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                     openChart()
                 }
                 val chartHost = LocalPanelWindowHost.current
-                val launcher = if (!desktop || communityTabs == null) null else {
+                // Preview/offline hosts can still create clean, copied or template tabs.
+                val offlineTabs = remember { CommunityActions({}, {}).apply { socialOnly = true } }
+                val launchActions = communityTabs ?: (LocalCommunity.current ?: offlineTabs).takeIf { tabletWorkspaces }
+                val launcher = if (!desktop || launchActions == null) null else {
                     val local by runtime.chartTemplates.templates.collectAsState()
                     val latestLocal by rememberUpdatedState(local)
                     val canCreate by rememberUpdatedState(!chartOpening && !cloudOpening && chartOrder.size < ChartPreferences.MAX_EXTRA_CHARTS)
@@ -3047,14 +3050,14 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             else -> { selectTitleTab(id); true }
                         }
                     })
-                    DisposableEffect(communityTabs) {
+                    DisposableEffect(launchActions) {
                         val focus: (String) -> Boolean = { focusExisting(it) }
-                        communityTabs.focusTab = focus
-                        onDispose { if (communityTabs.focusTab === focus) communityTabs.focusTab = null }
+                        launchActions.focusTab = focus
+                        onDispose { if (launchActions.focusTab === focus) launchActions.focusTab = null }
                     }
                     val openCloud by rememberUpdatedState<(LayoutEntry) -> Unit>(open@{ item ->
                         if (accountOperationPending() || cloudOpening || chartOpening) return@open
-                        val existing = workspaceOrder.firstOrNull { communityTabs.names[it] == item.title }
+                        val existing = workspaceOrder.firstOrNull { launchActions.names[it] == item.title }
                         if (existing != null) {
                             if (!focusExisting(existing) && notice?.persistent != true && unreadFailures.isEmpty())
                                 showNotice("此布局已打开，请先完成当前操作再切换")
@@ -3071,7 +3074,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             return@open
                         }
                         val next = generateSequence(1) { it + 1 }.map { "c$it" }.first { it !in chartOrder }
-                        val catalog = communityTabs.catalog ?: return@open
+                        val catalog = launchActions.catalog ?: return@open
                         val saver = runtime.desktopWorkspaceSaver
                         cloudOpening = true
                         scope.launch {
@@ -3086,8 +3089,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             } finally { cloudOpening = false }
                         }
                     })
-                    remember(communityTabs,plugin) {
-                        WorkspaceLauncher(communityTabs, { createLocal(false,null) }, { createLocal(true,null) },
+                    remember(launchActions,plugin) {
+                        WorkspaceLauncher(launchActions, { createLocal(false,null) }, { createLocal(true,null) },
                             { openCloud(it) }, { latestLocal }, { createLocal(false,it) }, { canCreate }, current = { workspaceOf(activeChart) })
                     }
                 }

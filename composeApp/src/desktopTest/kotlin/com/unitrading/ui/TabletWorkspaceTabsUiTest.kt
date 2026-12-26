@@ -59,6 +59,7 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("chart-style-LINE").performClick()
         waitUntil(timeoutMillis = 5_000) { runtime.chartPreferences.preferences.value.styleForChart("main") == ChartStyle.LINE }
         onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("chart-style-menu").performScrollTo().performClick()
         onNodeWithTag("chart-style-HOLLOW").performClick()
@@ -67,6 +68,7 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("symbol-option-OTHRZ6").performClick()
         onNodeWithTag("interval-inline-1").performScrollTo().performClick()
         onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c2").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("chart-symbol").performClick()
         onNodeWithTag("symbol-option-THRDZ6").performClick()
@@ -147,6 +149,7 @@ class TabletWorkspaceTabsUiTest {
             assertTrue(start > 0)
 
             onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+            onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
             waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
             onNodeWithTag("chart-symbol").performClick()
             onNodeWithTag("symbol-option-${base.other.symbol}").performClick()
@@ -200,6 +203,7 @@ class TabletWorkspaceTabsUiTest {
         repeat(3) { zoomIn() }
         val firstView = viewport()
         onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-copy").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("chart-view-c1").fetchSemanticsNodes().isNotEmpty() }
         assertTrue(runtime.indicatorsForChart("c1").apply(secondSettings))
         repeat(2) { zoomIn() }
@@ -439,6 +443,10 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("workspace-price-main", useUnmergedTree = true).assertTextEquals("5,500.00")
         onNodeWithTag("workspace-change-main", useUnmergedTree = true).assertTextContains("−0.90%", substring = true)
         clickAndSettle(onNodeWithTag("chart-new-workspace").assertIsDisplayed())
+        onNodeWithTag("workspace-tab-c1").assertDoesNotExist()
+        onNodeWithTag("workspace-copy").assertIsDisplayed()
+        assertTrue(onNodeWithTag("workspace-new-menu").fetchSemanticsNode().boundsInRoot.width in 241f..245f)
+        clickAndSettle(onNodeWithTag("workspace-blank").assertIsDisplayed())
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("detach-workspace-main").assertDoesNotExist()
         onNodeWithTag("detach-workspace-c1").assertDoesNotExist()
@@ -509,6 +517,10 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("tablet-account-toggle").performClick()
         onNodeWithTag("rail-analytics").assertExists()
         onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-tab-c1").assertDoesNotExist()
+        onNodeWithTag("workspace-copy").assertIsDisplayed()
+        assertTrue(onNodeWithTag("workspace-new-menu").fetchSemanticsNode().boundsInRoot.width in 241f..245f)
+        onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("detach-workspace-c1").assertDoesNotExist()
         onNodeWithTag("workspace-tab-main").performClick()
@@ -527,6 +539,7 @@ class TabletWorkspaceTabsUiTest {
         onNodeWithTag("rail-analytics").assertExists()
         onNodeWithTag("tablet-account-toggle").assertIsDisplayed()
         onNodeWithTag("chart-new-workspace").assertIsDisplayed().performClick()
+        onNodeWithTag("workspace-blank").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("workspace-tab-c1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("detach-workspace-c1").assertDoesNotExist()
         onNodeWithTag("workspace-tab-main").performClick()

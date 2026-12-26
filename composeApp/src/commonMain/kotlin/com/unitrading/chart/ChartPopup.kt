@@ -78,7 +78,20 @@ internal fun TabletChartMenu(
 @Composable
 internal fun TabletMenuSurface(
     modifier: Modifier, dismiss: () -> Unit, scroll: ScrollState, compact: Boolean,
-    layoutPicker: Boolean = false, content: @Composable ColumnScope.() -> Unit,
+    layoutPicker: Boolean = false, menuDesignWidth: Dp? = null, content: @Composable ColumnScope.() -> Unit,
+) {
+    TabletPopupFrame(dismiss, compact, layoutPicker, menuDesignWidth) {
+        Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = TradingColors.Surface,
+            border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp) {
+            Column(Modifier.verticalScroll(scroll).padding(vertical = 6.dp), content = content)
+        }
+    }
+}
+
+@Composable
+internal fun TabletPopupFrame(
+    dismiss: () -> Unit, compact: Boolean, layoutPicker: Boolean = false,
+    menuDesignWidth: Dp? = null, content: @Composable () -> Unit,
 ) {
     val window = LocalWindowInfo.current.containerSize
     val density = tabletPanelHost()
@@ -91,20 +104,27 @@ internal fun TabletMenuSurface(
     )
     val width = with(density) { (window.width - position.left - position.right).coerceAtLeast(1).toDp() }
     val height = with(density) { (window.height - position.top - position.bottom).coerceAtLeast(1).toDp() }
-    val scale = if (compact) TabletPanelScale else 1f
+    val panelScale = if (layoutPicker || menuDesignWidth != null) TabletLargeScale else TabletPanelScale
+    val scale = if (compact) panelScale else 1f
+    val provider = if (menuDesignWidth == null) position else object : PopupPositionProvider {
+        override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+            popupContentSize: IntSize): IntOffset {
+            val y = position.calculatePosition(anchorBounds, windowSize, layoutDirection, popupContentSize).y
+            val end = windowSize.width - position.right - popupContentSize.width
+            return IntOffset(anchorBounds.left.coerceIn(position.left, maxOf(position.left, end)), y)
+        }
+    }
     // The anchor and window insets are device pixels. Constrain the actual popup
     // at host density, then remeasure controls inside its own composition.
-    val menuWidth = minOf(width, if (layoutPicker) 472.dp * scale else (width * .46f).coerceIn(252.dp, 300.dp) * scale)
-    val menuHeight = minOf(height * .84f, (if (layoutPicker) 640.dp else 560.dp) * scale)
-    Popup(popupPositionProvider = position, onDismissRequest = dismiss,
+    val designWidth = menuDesignWidth ?: if (layoutPicker) 472.dp else (width * .46f).coerceIn(252.dp, 300.dp)
+    val menuWidth = minOf(width, designWidth * scale)
+    val menuHeight = minOf(height * .84f, (if (layoutPicker) 640.dp else if (menuDesignWidth != null) 740.dp else 560.dp) * scale)
+    Popup(popupPositionProvider = provider, onDismissRequest = dismiss,
         properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)) {
-        CompositionLocalProvider(LocalDensity provides density) {
+        CompositionLocalProvider(LocalDensity provides density, LocalTabletPanelScale provides panelScale) {
             Box(Modifier.width(menuWidth).heightIn(max = menuHeight)) {
                 TabletPanelDensity(compact, density) {
-                    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = TradingColors.Surface,
-                        border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp) {
-                        Column(Modifier.verticalScroll(scroll).padding(vertical = 6.dp), content = content)
-                    }
+                    content()
                 }
             }
         }
@@ -134,9 +154,9 @@ internal fun ChartPopup(expanded: Boolean, tag: String, page: Int, dismiss: () -
 
 @Composable
 internal fun ChartPopupHeader(label: String, icon: ImageVector, tint: Color = TradingColors.Ink, back: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = if (LocalPhonePanel.current) 13.dp else 16.dp).heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().padding(horizontal = if (LocalPhonePanel.current) 13.dp else 16.dp).heightIn(min = if (LocalTabletWorkspace.current) 36.dp else 42.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (back != null) ActionIcon(AppIcons.ArrowBack, "返回", "chart-menu-back", Modifier.size(if (LocalTabletWorkspace.current) 44.dp else 34.dp), iconSize = 18.dp, onClick = back)
+        if (back != null) ActionIcon(AppIcons.ArrowBack, "返回", "chart-menu-back", Modifier.size(34.dp), iconSize = 18.dp, onClick = back)
         else Icon(icon, null, Modifier.size(18.dp), tint = tint)
         Text(label, style = if (LocalPhonePanel.current) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium, color = TradingColors.Ink)
     }
@@ -145,7 +165,7 @@ internal fun ChartPopupHeader(label: String, icon: ImageVector, tint: Color = Tr
 
 @Composable
 internal fun ChartPopupDivider() = DividerLine(Modifier.padding(horizontal = 14.dp,
-    vertical = if (LocalPhonePanel.current) 2.dp else 3.dp))
+    vertical = if (LocalTabletWorkspace.current) 1.dp else if (LocalPhonePanel.current) 2.dp else 3.dp))
 
 @Composable
 internal fun ChartPopupItem(
@@ -154,6 +174,7 @@ internal fun ChartPopupItem(
 ) {
     val phone = LocalPhonePanel.current
     val desktop = LocalChartPlatform.current == ChartPlatform.DESKTOP
+    val tablet = LocalTabletWorkspace.current && !phone
     val colors = TradingColors
     val source = remember { MutableInteractionSource() }
     val hovered by source.collectIsHoveredAsState()
@@ -170,8 +191,8 @@ internal fun ChartPopupItem(
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(7.dp))
         .background(background).testTag(tag).semantics { if (checked != null) selected = checked }
         .clickable(source, null, enabled, role = Role.Button, onClick = onClick)
-        .heightIn(min = if (phone) 40.dp else if (desktop) 42.dp else 46.dp)
-        .padding(horizontal = if (phone) 7.dp else 10.dp, vertical = 4.dp),
+        .heightIn(min = if (tablet) 36.dp else if (phone) 40.dp else if (desktop) 42.dp else 46.dp)
+        .padding(horizontal = if (phone) 7.dp else 10.dp, vertical = if (tablet) 2.dp else 4.dp),
         horizontalArrangement = Arrangement.spacedBy(if (phone) 7.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(18.dp).testTag(tag.replace("menu-", "menu-icon-")), tint = ink)
         else if (!phone) Spacer(Modifier.width(18.dp))
@@ -180,7 +201,7 @@ internal fun ChartPopupItem(
         if (shortcuts != null) {
             Box(Modifier.height(18.dp).width(1.dp).background(colors.Border))
             ActionIcon(AppIcons.ChevronRight, "快速选择时间周期", tag + "-presets",
-                Modifier.size(if (desktop) 30.dp else 40.dp), iconSize = 17.dp, tint = colors.Muted, onClick = shortcuts)
+                Modifier.size(if (tablet) 32.dp else if (desktop) 30.dp else 40.dp), iconSize = 17.dp, tint = colors.Muted, onClick = shortcuts)
         } else if (submenu) Icon(AppIcons.ChevronRight, null, Modifier.size(17.dp), tint = colors.Muted)
         if (active) Icon(AppIcons.Check, null, Modifier.size(18.dp).testTag(tag.substringBeforeLast("-") + "-check-" + tag.substringAfterLast("-")), tint = ink)
     }

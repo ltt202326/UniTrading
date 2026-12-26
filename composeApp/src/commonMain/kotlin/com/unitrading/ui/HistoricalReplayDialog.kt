@@ -140,7 +140,7 @@ internal fun ReplayPrompt(
     confirmButton: @Composable () -> Unit, dismissButton: (@Composable () -> Unit)? = null,
 ) {
     val palette = TradingColors
-    TabletPanelDialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false), width = 456.dp) {
+    TabletLargeDialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false), width = 456.dp) {
         Surface(Modifier.padding(12.dp).widthIn(max = 432.dp).fillMaxWidth().testTag("replay-prompt"),
             shape = RoundedCornerShape(12.dp), color = palette.Surface, contentColor = palette.Ink,
             border = androidx.compose.foundation.BorderStroke(1.dp, palette.Border), shadowElevation = 6.dp) {

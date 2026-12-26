@@ -71,7 +71,7 @@ private val LocalOptionHeight = staticCompositionLocalOf { 34.dp }
 /** Only the available window height can resize this surface. Each page scrolls inside it. */
 @Composable
 internal fun SettingsDialogSurface(tablet: Boolean, windowHeight: Dp, content: @Composable () -> Unit) {
-    TabletPanelContent(tablet, width = 784.dp, height = 864.dp) {
+    TabletLargeContent(tablet, width = 784.dp, height = 864.dp) {
         val width = if (tablet) 760.dp else 836.dp
         val height = minOf(if (tablet) 864.dp else 780.dp, windowHeight * .9f)
         val safe = if (tablet) Modifier.padding(12.dp) else Modifier

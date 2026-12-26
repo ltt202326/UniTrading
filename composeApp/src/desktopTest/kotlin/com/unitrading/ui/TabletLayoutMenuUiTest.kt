@@ -27,11 +27,11 @@ class TabletLayoutMenuUiTest {
             }
             onNodeWithTag("chart-layout-menu").performClick()
             val menu = onNodeWithTag("chart-layout-choices").fetchSemanticsNode().boundsInRoot
-            assertTrue(menu.width in 329f..332f && menu.height in 120f..285f, "Layout menu: $menu")
+            assertTrue(menu.width in 376f..380f && menu.height in 120f..285f, "Layout menu: $menu")
             onNodeWithTag("chart-sync-date-range").performScrollTo().assertIsDisplayed().performClick()
             runOnIdle { assertEquals(!initial, sync.value.dateRange) }
             val cell = onNodeWithTag("chart-layout-TWO_COLUMNS").performScrollTo().assertIsDisplayed()
-            assertTrue(cell.fetchSemanticsNode().boundsInRoot.width in 31f..33f)
+            assertTrue(cell.fetchSemanticsNode().boundsInRoot.width in 35f..38f)
             cell.performClick()
             onNodeWithTag("chart-layout-choices").assertDoesNotExist()
             runOnIdle { assertEquals(ChartSplitLayout.TWO_COLUMNS, layout.value) }

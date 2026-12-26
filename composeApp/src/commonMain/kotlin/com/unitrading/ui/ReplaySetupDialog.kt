@@ -211,7 +211,7 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
             }
         }
     }
-    TabletPanelDialog({ if (!loading) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet, width = 680.dp, height = 716.dp) {
+    TabletLargeDialog({ if (!loading) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet, width = 680.dp, height = 716.dp) {
         val safe = if (tablet) Modifier.padding(vertical = 8.dp) else Modifier
         Surface(safe.widthIn(max = if (tablet) 680.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface) {

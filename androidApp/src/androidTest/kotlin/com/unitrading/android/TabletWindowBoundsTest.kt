@@ -113,17 +113,22 @@ class TabletWindowBoundsTest {
             scenario.onActivity { it.setContent { TradingScreen(runtime) } }
             withVisible("tablet-workspace-header") { }
             click("open-settings")
-            measured("settings-window", 535f, 608f)
+            measured("settings-window", 611f, 695f)
             click("close-settings")
             click("chart-layout-menu")
-            measured("chart-layout-choices", 333f, 451f)
+            measured("chart-layout-choices", 380f, 514f)
             click("chart-layout-SINGLE")
             click("chart-indicators")
-            measured("indicator-picker", 630f, 507f)
+            measured("indicator-picker", 519f, 507f)
             click("indicator-section-pine")
             withVisible("indicator-pine-add-source") { }
-            measured("indicator-picker", 630f, 507f)
+            measured("indicator-picker", 519f, 507f)
             click("close-indicator-picker")
+            click("chart-new-workspace")
+            measured("workspace-new-menu", 246f, 594f)
+            withVisible("workspace-copy") { }
+            click("workspace-blank")
+            withVisible("workspace-tab-c1") { }
         }
     }
 }

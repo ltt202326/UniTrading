@@ -45,6 +45,8 @@ class TabletChartFullscreenUiTest {
             onNodeWithTag("drawing-toolbar").assertExists()
             onNodeWithTag("chart-fullscreen").performScrollTo().performClick()
             onNodeWithTag("fullscreen-chart-workspace").assertExists()
+            onNodeWithTag("open-alerts").assertDoesNotExist()
+            onNodeWithTag("chart-indicators").assertExists()
             onNodeWithTag("desktop-panel-rail").assertDoesNotExist()
             onNodeWithTag("tablet-account-bar").assertDoesNotExist()
             onNodeWithTag("drawing-toolbar").assertDoesNotExist()
