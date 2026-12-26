@@ -116,31 +116,33 @@ internal fun ChartLayoutMenu(
                 labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
             border = BorderStroke(1.dp, colors.outlineVariant))
         val tablet = LocalTabletWorkspace.current
-        ChartToolMenu(expanded, { expanded = false }, "布局", AppIcons.ViewQuilt,
-            Modifier.width(if (tablet) 472.dp else 404.dp).testTag("chart-layout-choices")) {
-            Column(Modifier.padding(horizontal = 10.dp)) {
-                ChartSplitLayout.byCount.forEach { (count, options) ->
-                    if (count > 1) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
-                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("$count", Modifier.width(23.dp), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            options.forEach { option ->
-                                val current = option == layout
-                                Box(Modifier.size(if (tablet) 46.dp else 34.dp).clip(RoundedCornerShape(7.dp))
-                                    .background(if (current) TradingColors.Selection else Color.Transparent)
-                                    .clickable(role = Role.Button) { expanded = false; onLayout(option) }
-                                    .testTag("chart-layout-${option.name}")
-                                    .semantics { contentDescription = language.render(option.label); selected = current }, contentAlignment = Alignment.Center) {
-                                    LayoutIcon(option, if (current) TradingColors.Accent else TradingColors.Muted)
+        TabletPanelDensity(tablet) {
+            ChartToolMenu(expanded, { expanded = false }, "布局", AppIcons.ViewQuilt,
+                Modifier.width(if (tablet) 472.dp else 404.dp).testTag("chart-layout-choices")) {
+                Column(Modifier.padding(horizontal = 10.dp)) {
+                    ChartSplitLayout.byCount.forEach { (count, options) ->
+                        if (count > 1) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("$count", Modifier.width(23.dp), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                options.forEach { option ->
+                                    val current = option == layout
+                                    Box(Modifier.size(if (tablet) 46.dp else 34.dp).clip(RoundedCornerShape(7.dp))
+                                        .background(if (current) TradingColors.Selection else Color.Transparent)
+                                        .clickable(role = Role.Button) { expanded = false; onLayout(option) }
+                                        .testTag("chart-layout-${option.name}")
+                                        .semantics { contentDescription = language.render(option.label); selected = current }, contentAlignment = Alignment.Center) {
+                                        LayoutIcon(option, if (current) TradingColors.Accent else TradingColors.Muted)
+                                    }
                                 }
                             }
                         }
                     }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Text("同步到当前布局", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    ChartSyncOptions(synchronization, onSynchronization)
                 }
-                HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                Text("同步到当前布局", Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-                ChartSyncOptions(synchronization, onSynchronization)
             }
         }
     }

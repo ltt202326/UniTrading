@@ -17,7 +17,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.ui.LocalizedText as Text
 
@@ -35,11 +34,10 @@ internal fun ActionDialog(
     val type = MaterialTheme.typography
     val tint = if (danger) c.Loss else c.Accent
     val fill = if (danger) c.Loss else c.Brand
-    Dialog({ if (!busy) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false,
+    TabletPanelDialog({ if (!busy) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false,
         dismissOnBackPress = !busy, dismissOnClickOutside = !busy)) {
         val tablet = LocalTabletWorkspace.current
-        val safe = if (tablet) modifier.safeDrawingPadding().imePadding() else modifier
-        Surface(safe.padding(12.dp).widthIn(max = if (tablet) maxOf(width, 472.dp) else width).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        Surface(modifier.padding(12.dp).widthIn(max = if (tablet) maxOf(width, 472.dp) else width).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
             color = c.Surface, contentColor = c.Ink, border = BorderStroke(1.dp, c.Border), shadowElevation = 8.dp) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -98,12 +96,14 @@ internal fun TradingFormDialog(
     val tablet = LocalTabletWorkspace.current
     val bounds = if (tablet) modifier.safeDrawingPadding().imePadding().padding(12.dp)
         .widthIn(max = 528.dp).fillMaxWidth() else modifier
-    AlertDialog(onDismissRequest, confirmButton, bounds, dismissButton = dismissButton,
-        properties = DialogProperties(usePlatformDefaultWidth = !tablet),
-        shape = RoundedCornerShape(16.dp), containerColor = c.Surface,
-        titleContentColor = c.Ink, textContentColor = c.Ink, tonalElevation = 0.dp,
-        title = { ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title) },
-        text = text)
+    TabletPanelDensity(tablet) {
+        AlertDialog(onDismissRequest, confirmButton, bounds, dismissButton = dismissButton,
+            properties = DialogProperties(usePlatformDefaultWidth = !tablet),
+            shape = RoundedCornerShape(16.dp), containerColor = c.Surface,
+            titleContentColor = c.Ink, textContentColor = c.Ink, tonalElevation = 0.dp,
+            title = { ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title) },
+            text = text)
+    }
 }
 
 @Composable

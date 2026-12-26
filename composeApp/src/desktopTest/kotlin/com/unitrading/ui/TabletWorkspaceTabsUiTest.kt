@@ -295,7 +295,11 @@ class TabletWorkspaceTabsUiTest {
                 onNodeWithTag("desktop-market").assertDoesNotExist()
             }
             onNodeWithTag("desktop-order").assertIsDisplayed()
-            assertTrue(onNodeWithTag("desktop-order").fetchSemanticsNode().boundsInRoot.width <= if (width < 950) 328f else 272f)
+            val orderBounds = onNodeWithTag("desktop-order").fetchSemanticsNode().boundsInRoot
+            if (height > width) {
+                onNodeWithTag("tablet-bottom-order").assertIsDisplayed()
+                assertTrue(orderBounds.width <= 431f && orderBounds.top > height * .25f && orderBounds.bottom <= height)
+            } else assertTrue(orderBounds.width <= if (width < 950) 328f else 272f)
             onNodeWithTag("order-estimates-toggle").assertIsDisplayed()
             onNodeWithTag("order-quantity").assertExists()
             onNodeWithTag("review-order").assertIsDisplayed()
@@ -336,7 +340,9 @@ class TabletWorkspaceTabsUiTest {
             onNodeWithTag("cancel-bulk-flatten").performClick()
             onNodeWithTag("flatten-all-accounts").performClick()
             onNodeWithText("平仓全部子账户？").assertExists()
-            onNodeWithTag("confirm-bulk-flatten").assertTextEquals("确认平仓全部子账户")
+            onNodeWithTag("tablet-flatten-scope").assertIsDisplayed()
+            onNodeWithTag("confirm-bulk-flatten").assertIsDisplayed().assertTextContains("确认平仓全部", substring = true)
+                .assertTextContains("个子账户", substring = true)
             onNodeWithTag("cancel-bulk-flatten").performClick()
             assertEquals(initialPositions, broker.openSession(account.id).state.value.positions.size, "Cancellation must not close positions")
         }

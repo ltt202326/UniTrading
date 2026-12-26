@@ -37,8 +37,7 @@ internal fun ChartSettingsPanel(
 ) {
     DesktopPanelTheme {
         val tablet = LocalTabletWorkspace.current
-        BoxWithConstraints(Modifier.fillMaxSize().then(if (tablet) Modifier.safeDrawingPadding() else Modifier)
-            .imePadding().padding(if (tablet) 12.dp else 8.dp), contentAlignment = Alignment.Center) {
+        PanelViewport(tablet, Modifier.fillMaxSize().imePadding().padding(if (tablet) 12.dp else 8.dp)) {
             val colors = TradingColors
             val phone = LocalPhonePanel.current
             val short = tablet && maxHeight < 450.dp
@@ -75,7 +74,7 @@ internal fun ChartSettingsPanel(
                                 Text(label, style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (active) colors.Accent else colors.Muted,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    maxLines = if (tablet) 2 else 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

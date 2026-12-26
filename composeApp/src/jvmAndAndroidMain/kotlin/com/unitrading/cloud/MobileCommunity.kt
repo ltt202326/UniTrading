@@ -17,7 +17,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.SnapshotStore
 import com.unitrading.app.TradingRuntime
@@ -69,7 +68,11 @@ fun AndroidLayoutHost(runtime: TradingRuntime, layouts: AndroidLayouts, content:
     tab?.let { id ->
         val theme by runtime.theme.settings.collectAsState()
         TradingTheme(theme) {
-            CloudDialog(runtime, layouts.storage, layouts.client, layouts.revisions, id, fromChart, actions) { tab = null }
+            // This dialog is hosted above TradingScreen. Keep layout confirmations on the same
+            // tablet scale, without applying it to the chart or to the phone's settings.
+            CompositionLocalProvider(LocalTabletWorkspace provides !compact) {
+                CloudDialog(runtime, layouts.storage, layouts.client, layouts.revisions, id, fromChart, actions) { tab = null }
+            }
         }
     }
 }
@@ -228,12 +231,14 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
             else -> { selected = null; shareInput = ""; Page.LIST }
         }
     }
-    Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        val safe = if (compact) Modifier else Modifier.safeDrawingPadding()
+    val tabletLayout = !compact && !auth && LocalTabletWorkspace.current
+    TabletPanelDialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false), tabletLayout) {
+        val safe = if (compact || tabletLayout) Modifier else Modifier.safeDrawingPadding()
         BoxWithConstraints(safe.imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
             val panelWidth = when {
                 compact -> 390.dp
                 auth -> 490.dp
+                tabletLayout && page == Page.SETTINGS -> 520.dp
                 page == Page.LIST || page == Page.HISTORY -> 720.dp
                 else -> 568.dp
             }
@@ -268,8 +273,10 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                     Box(Modifier.fillMaxWidth().height(4.dp)) {
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(key(page) { rememberScrollState() }).padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val menu = tabletLayout && page == Page.SETTINGS
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(key(page) { rememberScrollState() })
+                        .padding(if (menu) 10.dp else 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (menu) 3.dp else 10.dp)) {
                         if (note.isNotEmpty()) Text(note, color = palette.Accent, style = type.bodySmall, modifier = Modifier.testTag("cloud-notice"))
                         if (page==Page.SETTINGS) {
                             val linked = bindings[tab]
@@ -283,7 +290,24 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                             @Composable fun menuRow(cn: String, label: String, tag: String, enabled: Boolean = !busy, run: () -> Unit) {
                                 TextButton(run,Modifier.fillMaxWidth().heightIn(min=if (compact) 38.dp else 48.dp).testTag(tag),enabled=enabled,
                                     contentPadding=PaddingValues(horizontal=4.dp,vertical=2.dp)) {
-                                    Text(t(cn,label),Modifier.fillMaxWidth(),style=type.bodyMedium,color=palette.Ink)
+                                    if (menu) {
+                                        val icon = when (tag) {
+                                            "sync-now" -> AppIcons.Sync
+                                            "manage-linked" -> AppIcons.Link
+                                            "overwrite-local" -> AppIcons.Download
+                                            "sync-new" -> AppIcons.Add
+                                            "open-layouts" -> AppIcons.Folder
+                                            else -> AppIcons.History
+                                        }
+                                        val tint = if (enabled) palette.Muted else palette.Muted.copy(alpha = .55f)
+                                        Icon(icon, null, Modifier.size(19.dp), tint = tint)
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(t(cn,label), Modifier.weight(1f), style = type.bodyMedium,
+                                            color = if (enabled) palette.Ink else tint)
+                                        if (tag == "open-layouts" || tag == "manage-linked") {
+                                            Icon(AppIcons.ChevronRight, null, Modifier.size(17.dp), tint = tint)
+                                        }
+                                    } else Text(t(cn,label),Modifier.fillMaxWidth(),style=type.bodyMedium,color=palette.Ink)
                                 }
                             }
                             Row(Modifier.fillMaxWidth().heightIn(min=if (compact) 40.dp else 48.dp).testTag("cloud-auto")
@@ -293,6 +317,10 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                         restoreLinks()
                                     } else start()
                                 },verticalAlignment=Alignment.CenterVertically) {
+                                if (menu) {
+                                    Icon(AppIcons.History, null, Modifier.padding(start = 4.dp).size(19.dp), tint = palette.Muted)
+                                    Spacer(Modifier.width(12.dp))
+                                }
                                 Column(Modifier.weight(1f)) {
                                     Text(t("自动保存到云端","Cloud autosave"),style=type.bodyMedium)
                                     (linked?.title ?: actions?.localNames?.get(tab))?.let { Text(it,style=type.bodySmall,color=palette.Muted) }
@@ -344,6 +372,30 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                 }
                             }
                             if(client.user.isNotBlank()) menuRow("新建并开启自动保存…","New and sync…","sync-new") { enable(null) }
+                            if (menu && client.user.isNotBlank() && entries.isNotEmpty()) {
+                                HorizontalDivider(color = palette.Border)
+                                Text(t("云端布局","Cloud layouts"), Modifier.padding(start = 6.dp, top = 6.dp),
+                                    style = type.labelMedium, color = palette.Muted)
+                                val shortcuts = entries.sortedWith(compareByDescending<RemoteLayout> { it.title == linked?.title }
+                                    .thenByDescending { it.favorite }.thenByDescending { it.date }).take(4)
+                                shortcuts.forEachIndexed { i, item ->
+                                    TextButton({
+                                        if (!current()) note = ready else {
+                                            note = ""; pending = null; selected = item; page = Page.OPEN
+                                        }
+                                    }, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("layout-shortcut-$i"), enabled = !busy,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 3.dp)) {
+                                        val currentLayout = linked?.title == item.title
+                                        Icon(if (item.favorite) AppIcons.Star else AppIcons.ViewQuilt, null, Modifier.size(19.dp),
+                                            tint = if (currentLayout || item.favorite) palette.Accent else palette.Muted)
+                                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                            Text(item.title, style = type.bodyMedium, color = if (currentLayout) palette.Accent else palette.Ink)
+                                            if (item.caption.isNotBlank()) Text(item.caption, style = type.bodySmall, color = palette.Muted)
+                                        }
+                                        if (currentLayout) Icon(AppIcons.Check, null, Modifier.size(18.dp), tint = palette.Accent)
+                                    }
+                                }
+                            }
                             HorizontalDivider(color=palette.Border)
                             menuRow("打开布局…","Open layout…","open-layouts", enabled = !working) { page=Page.LIST }
                         } else if (page==Page.LOCAL) {

@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.unitrading.app.UiLanguage
 import com.unitrading.app.IndicatorController
@@ -154,9 +153,8 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
         PineInputConfirmationDialog(pending.title, pending.inputs, onCancel = { confirmation = null }, onApply = pending.apply)
     }
 
-    Dialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false)) {
-        val safeArea = if (tablet) Modifier.safeDrawingPadding() else Modifier
-        BoxWithConstraints(Modifier.fillMaxSize().then(safeArea).padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
+    TabletPanelDialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
             val focus = LocalFocusManager.current
             val narrow = phone || maxWidth < 540.dp
             // Use the full working width for the editor on smaller tablets. Keyboard height

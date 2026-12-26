@@ -101,7 +101,9 @@ internal fun ChartPopup(expanded: Boolean, tag: String, page: Int, dismiss: () -
     val scroll = rememberScrollState()
     LaunchedEffect(page) { scroll.scrollTo(0) }
     if (LocalTabletWorkspace.current && !LocalPhonePanel.current) {
-        TabletChartMenu(Modifier.testTag(tag), dismiss, scroll, content)
+        TabletPanelDensity {
+            TabletChartMenu(Modifier.testTag(tag), dismiss, scroll, content)
+        }
         return
     }
     val bounds = if (LocalPhonePanel.current) {
@@ -180,8 +182,7 @@ internal fun ChartListPanel(
     val colors = TradingColors
     val type = MaterialTheme.typography
     val tablet = LocalTabletWorkspace.current && !phone
-    val safe = if (tablet) Modifier.safeDrawingPadding() else Modifier
-    BoxWithConstraints(Modifier.fillMaxSize().then(safe).imePadding().padding(if (tablet) 12.dp else 8.dp), contentAlignment = Alignment.Center) {
+    PanelViewport(tablet, Modifier.fillMaxSize().imePadding().padding(if (tablet) 12.dp else 8.dp)) {
         val side = if (phone || maxWidth < 400.dp) 12.dp else 16.dp
         val maxPanelHeight = if (phone) minOf(598.dp, maxHeight) else minOf(if (tablet) 780.dp else 820.dp, maxHeight)
         val bounds = Modifier.widthIn(max = width).fillMaxWidth()
