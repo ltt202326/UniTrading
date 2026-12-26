@@ -42,6 +42,22 @@ class TabletWindowBoundsTest {
         return null
     }
 
+    // The chart toolbar scrolls horizontally on narrow workspaces. Bring the
+    // tagged control into view before clicking, just as a user would by swiping.
+    private fun revealInToolbar(node: SemanticsNode) {
+        var ancestor = node.parent
+        while (ancestor != null) {
+            val config = ancestor.config
+            if (config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null) {
+                val target = node.positionInRoot.x + node.size.width / 2f
+                val center = ancestor.boundsInRoot.center.x
+                config.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(target - center, 0f)
+                return
+            }
+            ancestor = ancestor.parent
+        }
+    }
+
     private fun withVisible(tag: String, action: (SemanticsNode) -> Unit) {
         val deadline = SystemClock.uptimeMillis() + 18000
         do {
@@ -54,6 +70,8 @@ class TabletWindowBoundsTest {
                     if (node != null && node.boundsInRoot.width > 0 && node.boundsInRoot.height > 0) {
                         action(node)
                         done = true
+                    } else if (node != null && node.size.width > 0) {
+                        revealInToolbar(node)
                     }
                 } catch (e: Throwable) {
                     failure = e
