@@ -173,8 +173,8 @@ private class AccountFigures(account: AccountSnapshot, colors: TradingPalette) {
 }
 
 @Composable
-internal fun MainFundsBar(controller: DesktopLayoutController, content: @Composable () -> Unit) {
-    if (!desktopReview) {
+internal fun MainFundsBar(controller: DesktopLayoutController, tablet: Boolean = false, content: @Composable () -> Unit) {
+    if (!desktopReview && !tablet) {
         DividerLine()
         Box(Modifier.fillMaxWidth().background(TradingColors.Surface)) { content() }
         return
@@ -211,6 +211,7 @@ internal fun AccountStrip(account: AccountSnapshot, modifier: Modifier = Modifie
             Metric(if (realizedOnly) "今日已实现盈亏 USD（券商）" else "今日盈亏 USD（券商）", figures.daily, color = figures.dailyColor, valueTag = "daily-pnl-value")
             figures.funds.forEach { (label, value, color) -> Metric(label, value, color = color) }
             DrawdownStrip(account.drawdown, connected)
+            if (compact && LocalTabletWorkspace.current) figures.others.first().let { (label, value, color) -> Metric(label, value, color = color) }
             if (!compact) figures.others.forEach { (label, value, color) -> Metric(label, value, color = color) }
             if (apiUsage != null) {
                 if (compact) figures.others.last().let { (label, value, color) -> Metric(label, value, color = color) }

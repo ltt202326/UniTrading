@@ -37,7 +37,9 @@ internal fun ActionDialog(
     val fill = if (danger) c.Loss else c.Brand
     Dialog({ if (!busy) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false,
         dismissOnBackPress = !busy, dismissOnClickOutside = !busy)) {
-        Surface(modifier.padding(12.dp).widthIn(max = width).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        val tablet = LocalTabletWorkspace.current
+        val safe = if (tablet) modifier.safeDrawingPadding().imePadding() else modifier
+        Surface(safe.padding(12.dp).widthIn(max = if (tablet) maxOf(width, 472.dp) else width).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
             color = c.Surface, contentColor = c.Ink, border = BorderStroke(1.dp, c.Border), shadowElevation = 8.dp) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -93,7 +95,11 @@ internal fun TradingFormDialog(
     title: @Composable () -> Unit, text: @Composable () -> Unit,
 ) {
     val c = TradingColors
-    AlertDialog(onDismissRequest, confirmButton, modifier, dismissButton = dismissButton,
+    val tablet = LocalTabletWorkspace.current
+    val bounds = if (tablet) modifier.safeDrawingPadding().imePadding().padding(12.dp)
+        .widthIn(max = 528.dp).fillMaxWidth() else modifier
+    AlertDialog(onDismissRequest, confirmButton, bounds, dismissButton = dismissButton,
+        properties = DialogProperties(usePlatformDefaultWidth = !tablet),
         shape = RoundedCornerShape(16.dp), containerColor = c.Surface,
         titleContentColor = c.Ink, textContentColor = c.Ink, tonalElevation = 0.dp,
         title = { ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title) },

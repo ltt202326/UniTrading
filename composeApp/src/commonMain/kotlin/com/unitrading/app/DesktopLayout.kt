@@ -53,12 +53,15 @@ data class DesktopLayoutPreferences(
     val tabletAnalyticsWidth: Float = 460f,
     /** The bottom account strip is independent of the positions list. */
     val fundsOpen: Boolean = true,
+    /** Null uses a height relative to the tablet's current viewport. */
+    val tabletTerminalHeight: Float? = null,
 ) {
     fun validate() {
         require(listOf(sidebarWidth, orderWidth, terminalHeight, analyticsWidth,
             tabletSidebarWidth, tabletOrderWidth, tabletAnalyticsWidth).all { it.isFinite() && it in 1f..4000f }) {
             "面板尺寸超出范围"
         }
+        require(tabletTerminalHeight == null || tabletTerminalHeight.isFinite() && tabletTerminalHeight in 1f..4000f)
         require(orderFlowFraction.isFinite() && orderFlowFraction > 0f && orderFlowFraction < 1f) {
             "订单流面板比例超出范围"
         }

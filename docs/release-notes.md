@@ -2,6 +2,9 @@
 
 ## 简体中文
 
+- 平板沿用桌面多标签工作区，可左右滑动、排序和关闭标签，不能拖出独立窗口。按可用宽度切换双侧栏、单侧栏或抽屉。持仓、挂单、成交、平仓记录和底部资金栏与桌面一致。
+- 平板的浮动下单窗、图表与绘图快捷菜单、Pine 指标、布局及设置窗口随可用空间调整。长按图表可打开快捷菜单，内容较长时可滚动。
+
 - 「设置 → 交易与风控 → 子账户风控」增加「亏损后冷静期」，默认关闭。首次设置预填余额降幅 100、冷静 10 分钟。平仓或减仓后，子账户确认余额的降幅达到设定值时，本机暂停开仓、加仓、反手和放宽止损。使用已有余额回报，不额外轮询，不看浮亏或订单盈亏。券商合并回报时按一次余额变化判断。填 0 表示任意降幅。软冻结可调整时长或停用，硬冻结触发后到期前不可更改。可继续平仓、撤单、收紧止损，已有挂单不会自动撤销。
 
 - 下单面板单独显示“已休市”，风险模式下仍可同时查看止损价和保证金等校验提示。放大主图后切换品种或等待指标重新加载，副图保持收起，双击主图可还原。
@@ -52,6 +55,9 @@
 - 将图表画布与浮层分开编译，避免桌面版构建时 TradingChart 方法过大。
 
 ## English
+
+- Tablets now use the desktop workspace with scrollable, reorderable tabs that stay in the app. Panels switch between two columns, one column and a drawer. Positions, orders, fills, closed trades and the account strip follow the desktop layout.
+- Floating tickets, chart and drawing menus, Pine indicators, layouts and settings adapt to available tablet space. Long-press the chart to open the scrollable context menu.
 
 - Added an optional post-loss cooldown under subaccount risk settings. The initial values are a balance drop of 100 in account currency and a 10-minute cooldown. After a full or partial close, the device compares confirmed balances from existing broker updates. A drop at or above the threshold starts or restarts the timer. Batched updates count as one change. Zero means any decrease. No additional polling is needed. Soft freezes can be adjusted or disabled. Active hard freezes cannot be changed until expiry. New entries, additions, reversals and looser stops are blocked. You can still close positions, cancel orders and tighten stops. Existing working orders remain in place.
 

@@ -229,9 +229,17 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
         }
     }
     Dialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        BoxWithConstraints(Modifier.imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Surface(Modifier.widthIn(max = if (compact) 390.dp else 490.dp).fillMaxWidth()
-                .heightIn(max = minOf(552.dp, maxHeight * .94f)).testTag("community-dialog"),
+        val safe = if (compact) Modifier else Modifier.safeDrawingPadding()
+        BoxWithConstraints(safe.imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            val panelWidth = when {
+                compact -> 390.dp
+                auth -> 490.dp
+                page == Page.LIST || page == Page.HISTORY -> 720.dp
+                else -> 568.dp
+            }
+            val panelHeight = if (compact) minOf(552.dp, maxHeight * .94f) else minOf(780.dp, maxHeight)
+            Surface(Modifier.widthIn(max = panelWidth).fillMaxWidth()
+                .heightIn(max = panelHeight).testTag("community-dialog"),
                 color = palette.Surface, contentColor = palette.Ink, shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp,palette.Border)) {
                 Column {
@@ -273,12 +281,12 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
                                 else enable(target)
                             }
                             @Composable fun menuRow(cn: String, label: String, tag: String, enabled: Boolean = !busy, run: () -> Unit) {
-                                TextButton(run,Modifier.fillMaxWidth().heightIn(min=38.dp).testTag(tag),enabled=enabled,
+                                TextButton(run,Modifier.fillMaxWidth().heightIn(min=if (compact) 38.dp else 48.dp).testTag(tag),enabled=enabled,
                                     contentPadding=PaddingValues(horizontal=4.dp,vertical=2.dp)) {
                                     Text(t(cn,label),Modifier.fillMaxWidth(),style=type.bodyMedium,color=palette.Ink)
                                 }
                             }
-                            Row(Modifier.fillMaxWidth().heightIn(min=40.dp).testTag("cloud-auto")
+                            Row(Modifier.fillMaxWidth().heightIn(min=if (compact) 40.dp else 48.dp).testTag("cloud-auto")
                                 .toggleable(auto,!busy,Role.Switch) {
                                     if (auto && linked!=null) work {
                                         check(links.replace(client.user,tab,linked,linked.copy(automatic=false)))

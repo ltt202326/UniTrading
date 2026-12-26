@@ -115,7 +115,9 @@ internal fun ChartLayoutMenu(
             colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceContainerHigh.copy(alpha = .94f),
                 labelColor = colors.onSurface, leadingIconContentColor = colors.onSurfaceVariant),
             border = BorderStroke(1.dp, colors.outlineVariant))
-        ChartToolMenu(expanded, { expanded = false }, "布局", AppIcons.ViewQuilt, Modifier.width(404.dp)) {
+        val tablet = LocalTabletWorkspace.current
+        ChartToolMenu(expanded, { expanded = false }, "布局", AppIcons.ViewQuilt,
+            Modifier.width(if (tablet) 472.dp else 404.dp).testTag("chart-layout-choices")) {
             Column(Modifier.padding(horizontal = 10.dp)) {
                 ChartSplitLayout.byCount.forEach { (count, options) ->
                     if (count > 1) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
@@ -124,7 +126,7 @@ internal fun ChartLayoutMenu(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             options.forEach { option ->
                                 val current = option == layout
-                                Box(Modifier.size(34.dp).clip(RoundedCornerShape(7.dp))
+                                Box(Modifier.size(if (tablet) 46.dp else 34.dp).clip(RoundedCornerShape(7.dp))
                                     .background(if (current) TradingColors.Selection else Color.Transparent)
                                     .clickable(role = Role.Button) { expanded = false; onLayout(option) }
                                     .testTag("chart-layout-${option.name}")
@@ -218,7 +220,7 @@ internal fun PhoneLayoutMenu(
 
 @Composable
 private fun ChartSyncToggle(label: String, id: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(RoundedCornerShape(6.dp))
+    Row(Modifier.fillMaxWidth().heightIn(min = if (LocalTabletWorkspace.current) 48.dp else 38.dp).clip(RoundedCornerShape(6.dp))
         .toggleable(checked, role = Role.Switch, onValueChange = onChange)
         .testTag("chart-sync-$id").padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {

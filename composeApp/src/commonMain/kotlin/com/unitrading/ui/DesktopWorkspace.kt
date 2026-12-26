@@ -86,7 +86,7 @@ internal fun DesktopWorkspace(
     ticketOverlay: @Composable () -> Unit = {},
     onCompactOrderOpen: (() -> Unit)? = null,
     tablet: Boolean = false,
-    tabletAccountBar: (@Composable (Modifier) -> Unit)? = null,
+    tabletSlot: TabletSlot? = null,
     socialVisible: Boolean = false,
     socialView: (@Composable (Modifier) -> Unit)? = null,
     showSocial: (Boolean) -> Unit = {},
@@ -98,7 +98,7 @@ internal fun DesktopWorkspace(
     fun save() { scope.launch { controller.save() } }
     fun setOpen(panel: DesktopPanel, open: Boolean) { controller.setOpen(panel, open); save() }
     val defaults = DesktopLayoutPreferences()
-    val host = LocalPanelWindowHost.current
+    val host = LocalPanelWindowHost.current.takeUnless { tablet }
     // Without windows to move to, a saved detachment is ignored and every panel stays here.
     val detached = if (host == null) emptySet() else preferred.detached
     fun setDetached(panel: WorkspacePanel, value: Boolean) { controller.setDetached(panel, value); save() }
@@ -106,20 +106,32 @@ internal fun DesktopWorkspace(
     val flowInline = flowOpen && WorkspacePanel.ORDER_FLOW !in detached
     val chartInline = WorkspacePanel.CHART !in detached
     val terminalInline = WorkspacePanel.TERMINAL !in detached
-    val integrated = desktopReview && !tablet
+    val integrated = desktopReview || tablet
+    fun resizeTerminal(height: Float?) {
+        val layout = controller.preferences.value
+        controller.update(if (tablet) layout.copy(tabletTerminalHeight = height)
+            else layout.copy(terminalHeight = height ?: defaults.terminalHeight))
+    }
     var enlarged by remember(terminalInline, chartInline) { mutableStateOf(false) }
     fun setTerminalOpen(open: Boolean) {
         enlarged = false
         setOpen(DesktopPanel.TERMINAL, open)
     }
     val maximized = integrated && enlarged && terminalInline && preferred.terminalOpen && chartInline
-    val orderInline = toggleFloatingOrder == null && wide && preferred.orderOpen && WorkspacePanel.ORDER !in detached
+    val overlay = tabletSlot?.drawer == true
+    val orderSelected = if (tabletSlot != null) tabletSlot.pane == TabletPane.ORDER else wide && preferred.orderOpen
+    val orderInline = toggleFloatingOrder == null && orderSelected && !overlay && WorkspacePanel.ORDER !in detached
+    val marketSelected = if (tabletSlot != null) tabletSlot.pane == TabletPane.MARKET else preferred.marketOpen
+    fun closePanel(panel: DesktopPanel) {
+        if (tabletSlot != null) tabletSlot.dismiss() else setOpen(panel, false)
+    }
     var analyticsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(contextOrderRequest) { if (contextOrderRequest > 0) analyticsOpen = false }
     val showAlerts = alertsOpen && alerts != null && !tablet
     var alertsWidth by remember { mutableFloatStateOf(380f) }
-    val showAnalytics = !showAlerts && analytics != null && analyticsOpen
-    val sidebarInline = showAlerts || showAnalytics || (preferred.marketOpen && WorkspacePanel.MARKET !in detached)
+    val showAnalytics = !showAlerts && analytics != null &&
+        (if (tabletSlot != null) tabletSlot.pane == TabletPane.ANALYSIS else analyticsOpen)
+    val sidebarInline = !overlay && (showAlerts || showAnalytics || (marketSelected && WorkspacePanel.MARKET !in detached))
     Column(modifier.testTag("desktop-workspace")) {
         error?.let { message ->
             Row(Modifier.fillMaxWidth().background(TradingColors.Raised).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -128,7 +140,7 @@ internal fun DesktopWorkspace(
             }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            fun measurePanels(sidebar: Boolean) = desktopPanelGeometry(maxWidth.value, maxHeight.value, wide,
+            fun measurePanels(sidebar: Boolean) = desktopPanelGeometry(maxWidth.value, maxHeight.value, wide || tabletSlot != null,
                 preferred.copy(marketOpen = sidebar, orderOpen = orderInline,
                     sidebarWidth = if (showAlerts) alertsWidth else preferred.sidebarWidth),
                 flowInline, showAnalytics, railWidth, tablet)
@@ -163,8 +175,8 @@ internal fun DesktopWorkspace(
                         if (!open) DividerLine()
                         else if (chartArea && !maximized) PanelResizeHandle("交易区高度", "resize-terminal", horizontal = false,
                             dimension = layout.terminal, direction = -1f,
-                            onChange = { controller.update(preferred.copy(terminalHeight = it)) }, onFinish = ::save,
-                            onReset = { controller.update(preferred.copy(terminalHeight = defaults.terminalHeight)); save() })
+                            onChange = { resizeTerminal(it) }, onFinish = ::save,
+                            onReset = { resizeTerminal(null); save() })
                         // Use a single composition for the toolbar so folding preserves the tab, search and filters.
                         val terminalSize = when {
                             !open -> Modifier
@@ -180,14 +192,14 @@ internal fun DesktopWorkspace(
                                     }) else null,
                                     reset = if (chartArea) ({
                                         enlarged = false
-                                        controller.update(controller.preferences.value.copy(terminalHeight = defaults.terminalHeight))
+                                        resizeTerminal(null)
                                         save()
                                     }) else null)
                                 CompositionLocalProvider(LocalTerminalControls provides controls) {
                                     terminal(if (open) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
                                 }
                             } else {
-                                TerminalBar(terminalSummary, open, terminalHeader, tabletAccountBar) { setTerminalOpen(!open) }
+                                TerminalBar(terminalSummary, open, terminalHeader) { setTerminalOpen(!open) }
                                 if (open) terminal(Modifier.weight(1f).fillMaxWidth())
                             }
                         }
@@ -198,7 +210,7 @@ internal fun DesktopWorkspace(
                     PanelResizeHandle("下单栏宽度", "resize-order", horizontal = true, dimension = layout.order, direction = -1f,
                         onChange = { controller.update(if (tablet) preferred.copy(tabletOrderWidth = it) else preferred.copy(orderWidth = it)) }, onFinish = ::save,
                         onReset = { controller.update(if (tablet) preferred.copy(tabletOrderWidth = defaults.tabletOrderWidth) else preferred.copy(orderWidth = defaults.orderWidth)); save() })
-                    order(Modifier.width(layout.order.value.dp).fillMaxHeight().testTag("desktop-order")) { setOpen(DesktopPanel.ORDER, false) }
+                    order(Modifier.width(layout.order.value.dp).fillMaxHeight().testTag("desktop-order")) { closePanel(DesktopPanel.ORDER) }
                 }
                 if (sidebarInline && !overlayAlerts) {
                     PanelResizeHandle(if (showAlerts) reviewText("警报栏宽度", "Alerts width") else if (showAnalytics) "分析栏宽度" else "行情栏宽度", "resize-sidebar", horizontal = true, dimension = layout.sidebar, direction = -1f,
@@ -221,8 +233,10 @@ internal fun DesktopWorkspace(
                         })
                     Box(Modifier.width(layout.sidebar.value.dp).fillMaxHeight().background(TradingColors.Surface).testTag("desktop-sidebar")) {
                         // Keep alerts mounted in one place while switching between inline and overlay layouts.
-                        if (showAnalytics) analytics(Modifier.fillMaxSize().testTag("desktop-analytics")) { analyticsOpen = false }
-                        else if (!showAlerts) market(Modifier.fillMaxSize().testTag("desktop-market")) { setOpen(DesktopPanel.MARKET, false) }
+                        if (showAnalytics) analytics(Modifier.fillMaxSize().testTag("desktop-analytics")) {
+                            if (tabletSlot != null) tabletSlot.dismiss() else analyticsOpen = false
+                        }
+                        else if (!showAlerts) market(Modifier.fillMaxSize().testTag("desktop-market")) { closePanel(DesktopPanel.MARKET) }
                     }
                 }
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -232,26 +246,30 @@ internal fun DesktopWorkspace(
                         else Spacer(Modifier.height(8.dp)) }) {
                     CompositionLocalProvider(LocalRailWidth provides (railWidth - 1f).dp) {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-                    RailToggle(AppIcons.TrendingUp, "行情", "rail-market", preferred.marketOpen && !showAnalytics && !showAlerts,
+                    RailToggle(AppIcons.TrendingUp, "行情", "rail-market", marketSelected && !showAnalytics && !showAlerts,
                         modifier = Modifier.guideAnchor(GuideTarget.PANELS)) {
                         showSocial(false)
                         if (showAlerts) onOpenAlerts?.invoke()
-                        if (showAnalytics || showAlerts) { analyticsOpen = false; setOpen(DesktopPanel.MARKET, true) }
+                        if (tabletSlot != null) tabletSlot.toggle(TabletPane.MARKET)
+                        else if (showAnalytics || showAlerts) { analyticsOpen = false; setOpen(DesktopPanel.MARKET, true) }
                         else setOpen(DesktopPanel.MARKET, !preferred.marketOpen)
                     }
                     // Tablets can open the sidebar on demand even when the workspace is narrow.
-                    if (toggleFloatingOrder != null || wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
-                        RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else (wide || WorkspacePanel.ORDER in detached) && preferred.orderOpen) {
+                    if (tabletSlot != null || toggleFloatingOrder != null || wide || WorkspacePanel.ORDER in detached || onCompactOrderOpen != null)
+                        RailToggle(AppIcons.OrderEntry, "下单", "rail-order", if (toggleFloatingOrder != null) floatingOrder else orderSelected || (WorkspacePanel.ORDER in detached && preferred.orderOpen)) {
                             showSocial(false)
-                            if (toggleFloatingOrder != null) toggleFloatingOrder()
+                            if (toggleFloatingOrder != null) {
+                                if (overlay) tabletSlot?.dismiss()
+                                toggleFloatingOrder()
+                            } else if (tabletSlot != null) tabletSlot.toggle(TabletPane.ORDER)
                             else if (onCompactOrderOpen != null && !wide) onCompactOrderOpen()
                             else setOpen(DesktopPanel.ORDER, !preferred.orderOpen)
                         }
-                    RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { showSocial(false); setTerminalOpen(!preferred.terminalOpen) }
+                    RailToggle(if (preferred.terminalOpen) AppIcons.ReceiptLongFilled else AppIcons.ReceiptLong, "持仓", "rail-terminal", preferred.terminalOpen) { showSocial(false); if (overlay) tabletSlot?.dismiss(); setTerminalOpen(!preferred.terminalOpen) }
                     if (analytics != null) RailToggle(AppIcons.Analytics, "分析", "rail-analytics", showAnalytics) {
                         showSocial(false)
                         if (showAlerts) onOpenAlerts?.invoke()
-                        analyticsOpen = !showAnalytics
+                        if (tabletSlot != null) tabletSlot.toggle(TabletPane.ANALYSIS) else analyticsOpen = !showAnalytics
                     }
                     if (onOpenAlerts != null)
                         RailToggle(AppIcons.Notifications, "警报", "open-alerts", alertsOpen,
@@ -280,6 +298,9 @@ internal fun DesktopWorkspace(
                 val width = if (overlayAlerts) alertsWidth else layout.sidebar.value
                 alerts(Modifier.align(Alignment.CenterEnd).padding(end = railWidth.dp)
                     .width(width.dp).fillMaxHeight())
+            }
+            if (tabletSlot != null && overlay && !socialVisible && !floatingOrder) {
+                TabletDrawer(tabletSlot, railWidth.dp, market, order, analytics)
             }
             ticketOverlay()
             if (socialVisible && socialView != null) {
@@ -349,22 +370,10 @@ private fun WindowMenu(detached: Set<WorkspacePanel>, panels: List<WorkspacePane
     }
 }
 
-/** Tablet and non-desktop title bar. Desktop charts keep the interactive terminal toolbar instead. */
+/** Fallback toolbar for hosts without an integrated terminal. */
 @Composable
-private fun TerminalBar(summary: String, open: Boolean, extra: @Composable RowScope.() -> Unit = {}, tabletAccountBar: (@Composable (Modifier) -> Unit)? = null, onToggle: () -> Unit) {
-    if (tabletAccountBar != null) {
-        Row(Modifier.fillMaxWidth().heightIn(min = PANEL_BAR.dp).background(TradingColors.Surface).testTag("desktop-terminal-bar").padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.width(104.dp)) {
-                Text("交易", style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = TradingColors.Muted, maxLines = 1)
-            }
-            Box(Modifier.padding(end = 8.dp).width(1.dp).height(30.dp)
-                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f)).testTag("tablet-trade-divider"))
-            tabletAccountBar(Modifier.weight(1f).testTag("tablet-account-bar"))
-            extra()
-            ActionIcon(if (open) AppIcons.ExpandMore else AppIcons.ExpandLess, if (open) "收起交易面板" else "展开交易面板", "desktop-terminal-toggle", onClick = onToggle)
-        }
-    } else PanelHeader("交易", Modifier.background(TradingColors.Surface).testTag("desktop-terminal-bar"), summary.ifBlank { null }) {
+private fun TerminalBar(summary: String, open: Boolean, extra: @Composable RowScope.() -> Unit = {}, onToggle: () -> Unit) {
+    PanelHeader("交易", Modifier.background(TradingColors.Surface).testTag("desktop-terminal-bar"), summary.ifBlank { null }) {
         extra()
         ActionIcon(if (open) AppIcons.ExpandMore else AppIcons.ExpandLess, if (open) "收起交易面板" else "展开交易面板", "desktop-terminal-toggle", onClick = onToggle)
     }

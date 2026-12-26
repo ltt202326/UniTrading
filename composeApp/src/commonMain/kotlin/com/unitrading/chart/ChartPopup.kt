@@ -6,7 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
@@ -20,22 +22,88 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Surface
 import com.unitrading.ui.*
 import com.unitrading.ui.LocalizedText as Text
+
+/** The anchor is the pressed point (or axis button), in window pixels. Prefer the side
+ * with room, then clamp both axes so a long menu can scroll without crossing the safe area. */
+internal data class TabletChartMenuPosition(
+    val left: Int, val top: Int, val right: Int, val bottom: Int, val gap: Int,
+) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+        popupContentSize: IntSize): IntOffset {
+        fun place(start: Int, end: Int, min: Int, max: Int, size: Int, preferEnd: Boolean): Int {
+            val after = end + gap
+            val before = start - gap - size
+            val useEnd = when {
+                after + size <= max && before >= min -> preferEnd
+                after + size <= max -> true
+                before >= min -> false
+                else -> max - end >= start - min
+            }
+            return (if (useEnd) after else before).coerceIn(min, maxOf(min, max - size))
+        }
+        return IntOffset(
+            place(anchorBounds.left, anchorBounds.right, left, windowSize.width - right,
+                popupContentSize.width, layoutDirection == LayoutDirection.Ltr),
+            place(anchorBounds.top, anchorBounds.bottom, top, windowSize.height - bottom,
+                popupContentSize.height, true),
+        )
+    }
+}
+
+@Composable
+internal fun TabletChartMenu(
+    modifier: Modifier, dismiss: () -> Unit, scroll: ScrollState, content: @Composable ColumnScope.() -> Unit,
+) {
+    val window = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val safe = WindowInsets.systemBars.union(WindowInsets.displayCutout).union(WindowInsets.ime)
+    val gap = with(density) { 8.dp.roundToPx() }
+    val position = TabletChartMenuPosition(
+        safe.getLeft(density, direction) + gap, safe.getTop(density) + gap,
+        safe.getRight(density, direction) + gap, safe.getBottom(density) + gap, gap,
+    )
+    val width = with(density) { (window.width - position.left - position.right).coerceAtLeast(1).toDp() }
+    val height = with(density) { (window.height - position.top - position.bottom).coerceAtLeast(1).toDp() }
+    val menuWidth = minOf(width, (width * .46f).coerceIn(252.dp, 300.dp))
+    val menuHeight = minOf(height, (height * .80f).coerceIn(200.dp, 560.dp))
+    Popup(popupPositionProvider = position, onDismissRequest = dismiss,
+        properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)) {
+        Surface(Modifier.widthIn(max = menuWidth).heightIn(max = menuHeight).then(modifier).width(menuWidth),
+            shape = RoundedCornerShape(12.dp), color = TradingColors.Surface,
+            border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp) {
+            Column(Modifier.verticalScroll(scroll).padding(vertical = 6.dp), content = content)
+        }
+    }
+}
 
 @Composable
 internal fun ChartPopup(expanded: Boolean, tag: String, page: Int, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     if (!expanded) return
     val scroll = rememberScrollState()
     LaunchedEffect(page) { scroll.scrollTo(0) }
+    if (LocalTabletWorkspace.current && !LocalPhonePanel.current) {
+        TabletChartMenu(Modifier.testTag(tag), dismiss, scroll, content)
+        return
+    }
     val bounds = if (LocalPhonePanel.current) {
         val window = LocalWindowInfo.current.containerSize
         val maxHeight = with(LocalDensity.current) {
@@ -52,7 +120,7 @@ internal fun ChartPopup(expanded: Boolean, tag: String, page: Int, dismiss: () -
 internal fun ChartPopupHeader(label: String, icon: ImageVector, tint: Color = TradingColors.Ink, back: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(horizontal = if (LocalPhonePanel.current) 13.dp else 16.dp).heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (back != null) ActionIcon(AppIcons.ArrowBack, "返回", "chart-menu-back", Modifier.size(34.dp), iconSize = 18.dp, onClick = back)
+        if (back != null) ActionIcon(AppIcons.ArrowBack, "返回", "chart-menu-back", Modifier.size(if (LocalTabletWorkspace.current) 44.dp else 34.dp), iconSize = 18.dp, onClick = back)
         else Icon(icon, null, Modifier.size(18.dp), tint = tint)
         Text(label, style = if (LocalPhonePanel.current) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium, color = TradingColors.Ink)
     }
@@ -111,9 +179,11 @@ internal fun ChartListPanel(
 ) {
     val colors = TradingColors
     val type = MaterialTheme.typography
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(8.dp), contentAlignment = Alignment.Center) {
+    val tablet = LocalTabletWorkspace.current && !phone
+    val safe = if (tablet) Modifier.safeDrawingPadding() else Modifier
+    BoxWithConstraints(Modifier.fillMaxSize().then(safe).imePadding().padding(if (tablet) 12.dp else 8.dp), contentAlignment = Alignment.Center) {
         val side = if (phone || maxWidth < 400.dp) 12.dp else 16.dp
-        val maxPanelHeight = if (phone) minOf(598.dp, maxHeight) else minOf(820.dp, maxHeight)
+        val maxPanelHeight = if (phone) minOf(598.dp, maxHeight) else minOf(if (tablet) 780.dp else 820.dp, maxHeight)
         val bounds = Modifier.widthIn(max = width).fillMaxWidth()
             .then(if (height == null) Modifier.heightIn(max = maxPanelHeight) else Modifier.height(minOf(height, maxPanelHeight)))
         Surface(bounds.testTag(tag), shape = RoundedCornerShape(12.dp), color = colors.Surface,

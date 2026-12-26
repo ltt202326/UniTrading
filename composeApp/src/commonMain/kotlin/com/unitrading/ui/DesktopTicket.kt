@@ -2,10 +2,14 @@ package com.unitrading.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +30,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -36,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 internal val LocalTouchTicket = compositionLocalOf { false }
+private val LocalTicketViewport = compositionLocalOf { Dp.Unspecified }
 internal val LocalDesktopTicketCloseTag = compositionLocalOf { "fullscreen-ticket-close" }
 
 private class TicketPaint(palette: TradingPalette) {
@@ -57,6 +64,13 @@ private fun Modifier.panel(fill: Color, radius: Int = 12, edge: Color? = null, s
 
 @Composable
 private fun Label(text: String, size: Int, color: Color, modifier: Modifier = Modifier, bold: Boolean = false) {
+    if (LocalTouchTicket.current && LocalDensity.current.fontScale > 1f) {
+        androidx.compose.material3.Text(LocalLanguage.current.render(text), modifier, color = color,
+            autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = size.sp),
+            lineHeight = 1.15.em, letterSpacing = 0.sp, maxLines = 1, softWrap = false,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, overflow = TextOverflow.Ellipsis)
+        return
+    }
     Text(text, modifier, color = color, fontSize = size.sp, lineHeight = (size + 4).sp,
         fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
         maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = 0.sp)
@@ -66,9 +80,25 @@ private fun Label(text: String, size: Int, color: Color, modifier: Modifier = Mo
 private fun TicketPaint.number(value: String, tag: String, enabled: Boolean, modifier: Modifier, size: Int = 19,
     align: TextAlign = TextAlign.Center, bold: Boolean = true, change: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    BasicTextField(value, change, modifier.testTag(tag).onFocusChanged { focused = it.isFocused }
+    val viewport = LocalTicketViewport.current
+    val trackInput = if (viewport.isSpecified) {
+        val reveal = remember { BringIntoViewRequester() }
+        // Switching from an inner scroller to a whole-card scroller does not change focus.
+        // Bring the active field into the newly measured viewport when the IME resizes it.
+        LaunchedEffect(focused, viewport) {
+            if (focused) {
+                withFrameNanos { }
+                reveal.bringIntoView()
+            }
+        }
+        Modifier.bringIntoViewRequester(reveal)
+    } else Modifier
+    BasicTextField(value, change, modifier.testTag(tag).then(trackInput).onFocusChanged { focused = it.isFocused }
         .then(if (focused) Modifier.border(1.dp, blue, RoundedCornerShape(7.dp)) else Modifier),
         enabled = enabled, singleLine = true,
+        keyboardOptions = if (LocalTouchTicket.current)
+            KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done)
+        else KeyboardOptions.Default,
         textStyle = TextStyle(color = ink, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, textAlign = align),
         cursorBrush = SolidColor(blue), decorationBox = { inner ->
             Box(Modifier.fillMaxSize().padding(horizontal = 4.dp), contentAlignment = when (align) {
@@ -107,6 +137,17 @@ private fun TicketPaint.sizing(editor: TicketEditor, spec: Instrument, draft: Or
     val risk = terms.risk != null
     val sizing = risk && cap.reducible == null
     val currency = currencyMark(editor.account.currency)
+    val separateMode = LocalTouchTicket.current && LocalDensity.current.fontScale > 1.15f
+    @Composable fun mode() {
+        Row(Modifier.width(if (separateMode) 176.dp else 132.dp).height(48.dp).panel(fill).padding(4.dp)) {
+            segment(this@sizing,"手数",!risk,"ticket-mode-size",!busy) { editor.switch(false, spec, draft, order, change) }
+            segment(this@sizing,"风险",risk,"ticket-mode-risk",!busy) { editor.switch(true, spec, draft, order, change) }
+        }
+    }
+    if (separateMode) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { mode() }
+        Spacer(Modifier.height(6.dp))
+    }
     Row(Modifier.fillMaxWidth().height(62.dp).panel(paper, 14, line).padding(start = 14.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (sizing) {
@@ -129,10 +170,7 @@ private fun TicketPaint.sizing(editor: TicketEditor, spec: Instrument, draft: Or
                 }
             }
         }
-        Row(Modifier.width(132.dp).height(48.dp).panel(fill).padding(4.dp)) {
-            segment(this@sizing,"手数",!risk,"ticket-mode-size",!busy) { editor.switch(false, spec, draft, order, change) }
-            segment(this@sizing,"风险",risk,"ticket-mode-risk",!busy) { editor.switch(true, spec, draft, order, change) }
-        }
+        if (!separateMode) mode()
     }
     Spacer(Modifier.height(11.dp))
     if (sizing) {
@@ -352,7 +390,8 @@ private fun TicketPaint.header(spec: Instrument, env: BrokerEnvironment, close: 
                 env == BrokerEnvironment.LOCAL_DEMO -> if (LocalTicketEditor.current?.replay == true) "回放模拟账户" else "模拟预览"
                 else -> platform ?: env.label
             }
-            Box(Modifier.widthIn(max = 208.dp).height(30.dp).panel(if (env.live) red.copy(alpha = .12f) else fill,7)
+            Box(Modifier.widthIn(max = if (LocalTouchTicket.current) 150.dp else 208.dp)
+                .height(if (LocalTouchTicket.current) 46.dp else 30.dp).panel(if (env.live) red.copy(alpha = .12f) else fill,7)
                 .testTag("order-platform").clickable { info = true }.padding(horizontal = 10.dp),contentAlignment = Alignment.Center) {
                 Label(name,15,if (env.live) red else grey)
             }
@@ -414,6 +453,10 @@ internal fun DesktopTicket(
         val touch = LocalTouchTicket.current
         val scale = if (touch) (maxWidth.value / 432f).coerceIn(.72f, 1f)
             else (maxWidth.value / 520f).coerceIn(.56f,1.1f)
+        // The available height already excludes system bars and the IME. Keep the draft
+        // in the same composition while it changes so typing does not clear field focus.
+        val short = touch && maxHeight < 400.dp * scale
+        val scrollCard = touch && maxHeight < 260.dp * scale
         val base = LocalViewConfiguration.current
         val view = remember(base, touch, scale) {
             if (!touch) base else object : ViewConfiguration by base {
@@ -421,17 +464,48 @@ internal fun DesktopTicket(
             }
         }
         CompositionLocalProvider(LocalViewConfiguration provides view,
+            LocalTicketViewport provides if (touch) maxHeight else Dp.Unspecified,
             LocalDensity provides Density(density.density * scale,density.fontScale)) {
             with(paint) {
-                Column(Modifier.fillMaxWidth().background(paper).padding(horizontal = if (touch) 13.dp else 21.dp,vertical = if (touch) 10.dp else 21.dp)) {
+                // On short screens allow the capacity details to scroll with the inputs.
+                // Only when even the fixed controls would crowd out the editor do we scroll
+                // the entire card. Never put an unbounded scroll inside another vertical scroll.
+                val cardScroll = rememberScrollState()
+                val fieldsScroll = rememberScrollState()
+                Column(Modifier.fillMaxWidth().background(paper)
+                    .then(if (scrollCard) Modifier.verticalScroll(cardScroll) else Modifier)
+                    .padding(horizontal = if (touch) 13.dp else 21.dp,
+                        vertical = if (short) 4.dp else if (touch) 10.dp else 21.dp)) {
+                    @Composable fun capacityRow() {
+                        val checked = cap.checkedMaximum
+                        val maximum = checked ?: cap.maximum
+                        val maximumLabel = when {
+                            checked == null && maximum != null -> "历史参考"
+                            env == BrokerEnvironment.LOCAL_DEMO -> "模拟上限"
+                            else -> "当前最多"
+                        }
+                        Row(Modifier.fillMaxWidth().height(43.dp),verticalAlignment = Alignment.CenterVertically) {
+                            if (risk && env.remote && maximum != null) Label("券商",15,grey,Modifier.padding(end = 4.dp))
+                            if (risk && maximum == null) Spacer(Modifier.weight(1f))
+                            else Label("$maximumLabel ${maximum?.let(spec::formatQuantity) ?: "—"} ${spec.quantityUnit}",15,grey,
+                                Modifier.weight(1f).testTag("capacity-confirm-status"))
+                            if (refresh != null && cap.reducible == null) {
+                                Label(if (cap.loading) "计算中…" else "刷新",15,blue,Modifier.testTag(if (risk) "capacity-confirm" else "capacity-refresh")
+                                    .clickable(enabled = !busy && cap.available && !cap.loading,onClick = refresh).padding(8.dp))
+                            }
+                            if (!editor.replay) Label(if (details) "收起合约信息" else "未计费用及滑点",15,grey,
+                                Modifier.testTag("order-estimates-toggle").clickable { details = !details }.padding(vertical = 7.dp))
+                        }
+                    }
                     if (touch && LocalTicketHandle.current !== Modifier) {
-                        Box(Modifier.fillMaxWidth().height(22.dp).then(LocalTicketHandle.current), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().height(if (short) 30.dp else 40.dp).then(LocalTicketHandle.current), contentAlignment = Alignment.Center) {
                             Box(Modifier.size(40.dp, 4.dp).background(grey.copy(alpha = .5f), RoundedCornerShape(3.dp)))
                         }
                     }
                     header(spec,env,close,accountName,platform)
-                    Spacer(Modifier.height(12.dp))
-                    Column(Modifier.weight(1f,fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).testTag("order-fields")) {
+                    Spacer(Modifier.height(if (short) 4.dp else 12.dp))
+                    val fields = if (scrollCard) Modifier else Modifier.weight(1f, fill = false).verticalScroll(fieldsScroll)
+                    Column(fields.fillMaxWidth().testTag("order-fields")) {
                         Row(Modifier.height(if (touch) 62.dp else 46.dp).fillMaxWidth().panel(fill).padding(3.dp)) {
                             for (kind in OrderKind.entries.filter { it in capabilities.orderKinds }) {
                                 segment(paint,kind.label(),draft.kind == kind,"order-kind-${kind.name}",!busy) {
@@ -490,33 +564,16 @@ internal fun DesktopTicket(
                         listOfNotNull(cap.message,cap.countdown?.text()).forEach { Text(it,fontSize = 15.sp,color = grey) }
                         preview?.warnings?.forEach { Text(it,color = grey,fontSize = 15.sp) }
                         extra.drop(1).forEach { Text(it,color = red,fontSize = 15.sp) }
+                        if (short) capacityRow()
                     }
                     if (closed) Text(MarketSessionState.CLOSED.label,Modifier.fillMaxWidth().testTag("order-market-closed"),
                         color = red,fontSize = 16.sp,textAlign = TextAlign.Center)
-                    if (error != null) Text(error,Modifier.fillMaxWidth().heightIn(max = 76.dp)
+                    if (error != null) Text(error,Modifier.fillMaxWidth().heightIn(max = if (short && !scrollCard) 42.dp else 76.dp)
                         .verticalScroll(rememberScrollState()).testTag("order-error"),color = red,fontSize = 16.sp)
-                    val checked = cap.checkedMaximum
-                    val maximum = checked ?: cap.maximum
-                    val maximumLabel = when {
-                        checked == null && maximum != null -> "历史参考"
-                        env == BrokerEnvironment.LOCAL_DEMO -> "模拟上限"
-                        else -> "当前最多"
-                    }
-                    Row(Modifier.fillMaxWidth().height(43.dp),verticalAlignment = Alignment.CenterVertically) {
-                        if (risk && env.remote && maximum != null) Label("券商",15,grey,Modifier.padding(end = 4.dp))
-                        if (risk && maximum == null) Spacer(Modifier.weight(1f))
-                        else Label("$maximumLabel ${maximum?.let(spec::formatQuantity) ?: "—"} ${spec.quantityUnit}",15,grey,
-                            Modifier.weight(1f).testTag("capacity-confirm-status"))
-                        if (refresh != null && cap.reducible == null) {
-                            Label(if (cap.loading) "计算中…" else "刷新",15,blue,Modifier.testTag(if (risk) "capacity-confirm" else "capacity-refresh")
-                                .clickable(enabled = !busy && cap.available && !cap.loading,onClick = refresh).padding(8.dp))
-                        }
-                        if (!editor.replay) Label(if (details) "收起合约信息" else "未计费用及滑点",15,grey,
-                            Modifier.testTag("order-estimates-toggle").clickable { details = !details }.padding(vertical = 7.dp))
-                    }
+                    if (!short) capacityRow()
                     val enabled = !busy && order != null && preview?.valid == true
                     val action = if (draft.side == Side.BUY) Color(0xff006c56) else Color(0xffb12b40)
-                    Box(Modifier.fillMaxWidth().height(if (touch) 66.dp else 56.dp).panel(if (enabled) action else fill,12)
+                    Box(Modifier.fillMaxWidth().height(if (short) 58.dp else if (touch) 66.dp else 56.dp).panel(if (enabled) action else fill,12)
                         .testTag("review-order").clickable(enabled = enabled,role = Role.Button) { focus.clearFocus(); submit() },
                         contentAlignment = Alignment.Center) {
                         val lots = order?.let { spec.formatQuantity(it.lotsHundredths) } ?: "—"

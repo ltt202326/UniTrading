@@ -77,10 +77,11 @@ private val LocalOptionHeight = staticCompositionLocalOf { 34.dp }
 @Composable
 internal fun SettingsDialogSurface(tablet: Boolean, windowHeight: Dp, content: @Composable () -> Unit) {
     val scale = if (tablet) TabletSettingsScale else 1f
-    val width = if (tablet) 580.dp * scale else 836.dp
+    val width = if (tablet) 760.dp else 836.dp
     val availableHeight = windowHeight * .9f
-    val height = if (tablet) availableHeight * scale else minOf(780.dp, availableHeight)
-    Surface(Modifier.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
+    val height = if (tablet) minOf(864.dp, availableHeight) else minOf(780.dp, availableHeight)
+    val safe = if (tablet) Modifier.safeDrawingPadding().imePadding().padding(12.dp) else Modifier
+    Surface(safe.widthIn(max = width).fillMaxWidth().height(height).testTag("settings-window"),
         shape = RoundedCornerShape(14.dp), color = TradingColors.Surface,
         border = BorderStroke(1.dp, TradingColors.Border)) {
         if (tablet) {

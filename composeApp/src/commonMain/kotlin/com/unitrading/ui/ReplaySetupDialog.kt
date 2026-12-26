@@ -212,7 +212,8 @@ internal fun ReplaySetupDialog(broker: BrokerPlugin, cache: ReplayHistoryCache, 
         }
     }
     Dialog(onDismissRequest = { if (!loading) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.widthIn(max = if (tablet) 650.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
+        val safe = if (tablet) Modifier.safeDrawingPadding().imePadding().padding(vertical = 8.dp) else Modifier
+        Surface(safe.widthIn(max = if (tablet) 680.dp else 760.dp).fillMaxWidth(.94f).testTag("replay-setup"), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surface) {
             InterfaceGuideHost(onGuideFinished != null && !guideDismissed, replaySetupGuideSteps, "replay-setup-guide",
                 ::finishGuide, visible = !loading && calendarForStart == null && !chooseStartTime && !chooseTimeZone) {

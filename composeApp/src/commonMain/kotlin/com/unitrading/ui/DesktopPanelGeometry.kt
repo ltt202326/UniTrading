@@ -37,7 +37,11 @@ internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, pr
     val closed = PanelDimension(0f, 0f, 0f)
     val orderOpen = wide && preferred.orderOpen
     // Each half still fits the compact chart controls or a price column plus one footprint column.
-    val chartMinimum = if (orderFlowOpen) 488f else CHART_MIN_WIDTH
+    val chartMinimum = when {
+        tablet && width >= 950f -> 488f
+        orderFlowOpen -> 488f
+        else -> CHART_MIN_WIDTH
+    }
     val dividerCount = listOf(preferred.marketOpen, orderOpen).count { it }
     val room = width - railWidth - PANEL_DIVIDER * dividerCount - chartMinimum
     val sidebarMinimum = if (analyticsOpen) { if (tablet) 360f else 440f } else if (tablet) 252f else 280f
@@ -54,6 +58,8 @@ internal fun desktopPanelGeometry(width: Float, height: Float, wide: Boolean, pr
     return DesktopPanelGeometry(
         if (preferred.marketOpen) sidebar.copy(max = minOf(sidebar.max, room - order.value).coerceAtLeast(sidebar.min)) else closed, order,
         // Leave enough chart height for the compact order-flow controls and a complete price row.
-        dimension(preferred.terminalHeight, terminalMin, minOf(1000f, maxOf(terminalMin, availableHeight - 320f))),
+        if (tablet) dimension(preferred.tabletTerminalHeight ?: (height * .27f).coerceIn(212f, 264f),
+            terminalMin, minOf(availableHeight * .56f, maxOf(terminalMin, availableHeight - 280f)))
+        else dimension(preferred.terminalHeight, terminalMin, minOf(1000f, maxOf(terminalMin, availableHeight - 320f))),
     )
 }

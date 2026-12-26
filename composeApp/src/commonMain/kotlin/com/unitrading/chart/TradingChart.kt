@@ -977,7 +977,7 @@ fun TradingChart(
                     chrome.drawings?.inlineText == null && saveLayout != null && chrome.onReplayKey == null &&
                         saveKey.handle(event, chrome.chartViewId, saveLayout)
                 }
-                .then(drawingLayer?.takeIf { chrome.onPineInputAnchor == null }?.let { Modifier.drawingCursor(it).drawingInput(it) } ?: Modifier)
+                .then(drawingLayer?.takeIf { chrome.onPineInputAnchor == null }?.let { Modifier.drawingCursor(it).drawingInput(it, tablet = chrome.compactContextMenu) } ?: Modifier)
                 .semantics {
                     contentDescription = instrument.name + (if (chinese) "K线。" else " chart. ") + language.render("双指张合缩放，双指移动平移；拖动图表平移；" + (if (locked) "图表已锁定，滚轮前后移动图表；" else "滚轮缩放时间，在右侧价格轴上滚动缩放价格；") + "上下滑动右侧价格轴缩放价格，左右滑动底部时间轴缩放时间。拖动指标窗口上沿调整高度。订单线可拖动预览，线上按钮可平仓或撤单，右键或长按打开同样的操作，从 TP、SL 按钮拖动到目标价设置止盈止损。在空白处点右键或长按可选择订单并打开下单栏。" +
                         (actions.tradingKeys?.let {
@@ -1942,7 +1942,7 @@ fun TradingChart(
                             stopRequiredForSizing = actions.stopRequiredForSizing, attached = actions.attachedProtection, phone = phoneMenu,
                             compact = chrome.compactContextMenu,
                             moveStopToEntry = moveStopToEntry(menu.position),
-                            desktopActions = if (!menu.desktop && !phoneMenu) null else PlotMenuActions(
+                            desktopActions = if (!menu.desktop && !phoneMenu && !(chrome.compactContextMenu && menu.longPress)) null else PlotMenuActions(
                                 copyPrice = { clipboard.setText(AnnotatedString(instrument.formatPrice(menu.price))) },
                                 pasteDrawing = chrome.drawings?.takeIf { it.canPaste }?.let { drawings -> { drawings.paste() } },
                                 openOrder = chrome.onOpenOrderAt?.let { open -> { open(menu.price) } },
