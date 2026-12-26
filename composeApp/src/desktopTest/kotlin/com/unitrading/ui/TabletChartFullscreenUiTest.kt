@@ -58,7 +58,7 @@ class TabletChartFullscreenUiTest {
             } else {
                 assertTrue(ticket.center.x > workspace.center.x && abs(workspace.center.y - ticket.center.y) <= 1f)
             }
-            assertTrue(ticket.width in 254f..301f && ticket.height in 200f..579f)
+            assertTrue(ticket.width in 228f..270f && ticket.height in 200f..519f)
             onNodeWithTag("fullscreen-ticket-drag").assertIsDisplayed()
             onNodeWithTag("review-order").assertIsDisplayed()
             val shot = File("../artifacts/desktop-tabs/tablet-${platform.name.lowercase()}-${width}x${height}-fullscreen-order.png")

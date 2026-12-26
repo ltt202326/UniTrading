@@ -80,7 +80,7 @@ internal fun FullscreenOrderOverlay(symbol: String, onClose: () -> Unit, compact
             .testTag("fullscreen-order-ticket"), shape = RoundedCornerShape(if (integrated) 17.dp else 12.dp),
             color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            TabletPanelDensity(tablet) {
+            TabletPanelDensity(tablet, host = density) {
                 if (integrated) CompositionLocalProvider(LocalTicketHandle provides handle) {
                     content(Modifier.fillMaxWidth())
                 } else Column(Modifier.fillMaxSize()) {

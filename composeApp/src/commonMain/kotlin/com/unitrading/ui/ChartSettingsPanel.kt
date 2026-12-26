@@ -37,7 +37,7 @@ internal fun ChartSettingsPanel(
 ) {
     DesktopPanelTheme {
         val tablet = LocalTabletWorkspace.current
-        PanelViewport(tablet, Modifier.fillMaxSize().imePadding().padding(if (tablet) 12.dp else 8.dp)) {
+        PanelViewport(tablet, Modifier.fillMaxSize().imePadding().padding(if (tablet) 12.dp else 8.dp), width) {
             val colors = TradingColors
             val phone = LocalPhonePanel.current
             val short = tablet && maxHeight < 450.dp

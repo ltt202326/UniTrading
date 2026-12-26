@@ -232,16 +232,17 @@ internal fun CloudDialog(runtime: TradingRuntime, store: MobileLayoutStore, clie
         }
     }
     val tabletLayout = !compact && !auth && LocalTabletWorkspace.current
-    TabletPanelDialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false), tabletLayout) {
+    val panelWidth = when {
+        compact -> 390.dp
+        auth -> 490.dp
+        tabletLayout && page == Page.SETTINGS -> 520.dp
+        page == Page.LIST || page == Page.HISTORY -> 720.dp
+        else -> 568.dp
+    }
+    TabletPanelDialog(::dismiss, DialogProperties(usePlatformDefaultWidth = false), tabletLayout,
+        width = panelWidth + 24.dp, height = 796.dp) {
         val safe = if (compact || tabletLayout) Modifier else Modifier.safeDrawingPadding()
         BoxWithConstraints(safe.imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            val panelWidth = when {
-                compact -> 390.dp
-                auth -> 490.dp
-                tabletLayout && page == Page.SETTINGS -> 520.dp
-                page == Page.LIST || page == Page.HISTORY -> 720.dp
-                else -> 568.dp
-            }
             val panelHeight = if (compact) minOf(552.dp, maxHeight * .94f) else minOf(780.dp, maxHeight)
             Surface(Modifier.widthIn(max = panelWidth).fillMaxWidth()
                 .heightIn(max = panelHeight).testTag("community-dialog"),

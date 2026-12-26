@@ -35,7 +35,8 @@ internal fun ActionDialog(
     val tint = if (danger) c.Loss else c.Accent
     val fill = if (danger) c.Loss else c.Brand
     TabletPanelDialog({ if (!busy) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false,
-        dismissOnBackPress = !busy, dismissOnClickOutside = !busy)) {
+        dismissOnBackPress = !busy, dismissOnClickOutside = !busy),
+        width = maxOf(width, 472.dp) + 24.dp, height = 752.dp) {
         val tablet = LocalTabletWorkspace.current
         Surface(modifier.padding(12.dp).widthIn(max = if (tablet) maxOf(width, 472.dp) else width).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
             color = c.Surface, contentColor = c.Ink, border = BorderStroke(1.dp, c.Border), shadowElevation = 8.dp) {
@@ -94,11 +95,27 @@ internal fun TradingFormDialog(
 ) {
     val c = TradingColors
     val tablet = LocalTabletWorkspace.current
-    val bounds = if (tablet) modifier.safeDrawingPadding().imePadding().padding(12.dp)
-        .widthIn(max = 528.dp).fillMaxWidth() else modifier
-    TabletPanelDensity(tablet) {
-        AlertDialog(onDismissRequest, confirmButton, bounds, dismissButton = dismissButton,
-            properties = DialogProperties(usePlatformDefaultWidth = !tablet),
+    if (tablet) {
+        TabletPanelDialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false),
+            width = 552.dp, height = 716.dp) {
+            Surface(modifier.padding(12.dp).fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                color = c.Surface, contentColor = c.Ink) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title)
+                    Box(Modifier.weight(1f, fill = false)) {
+                        ProvideTextStyle(MaterialTheme.typography.bodyMedium, text)
+                    }
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        dismissButton?.invoke()
+                        confirmButton()
+                    }
+                }
+            }
+        }
+    } else {
+        AlertDialog(onDismissRequest, confirmButton, modifier, dismissButton = dismissButton,
+            properties = DialogProperties(usePlatformDefaultWidth = true),
             shape = RoundedCornerShape(16.dp), containerColor = c.Surface,
             titleContentColor = c.Ink, textContentColor = c.Ink, tonalElevation = 0.dp,
             title = { ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), title) },

@@ -153,7 +153,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
         PineInputConfirmationDialog(pending.title, pending.inputs, onCancel = { confirmation = null }, onApply = pending.apply)
     }
 
-    TabletPanelDialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet) {
+    TabletPanelDialog({ if (!working) onDismiss() }, DialogProperties(usePlatformDefaultWidth = false), tablet, width = 912.dp, height = 736.dp) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(8.dp).imePadding(), contentAlignment = Alignment.Center) {
             val focus = LocalFocusManager.current
             val narrow = phone || maxWidth < 540.dp
@@ -175,7 +175,7 @@ internal fun IndicatorPickerDialog(controller: IndicatorController, library: Ind
                 val height = if (emptyShelf) 224.dp else if (section == IndicatorSection.COMMUNITY) maxHeight * .94f else (maxHeight * .66f).coerceIn(324.dp, 540.dp)
                 Modifier.widthIn(max = 434.dp).fillMaxWidth(.94f).height(minOf(height, maxHeight))
             } else if (tablet) {
-                Modifier.widthIn(max = 960.dp).fillMaxWidth().height(minOf(maxHeight, 780.dp))
+                Modifier.widthIn(max = 896.dp).fillMaxWidth().height(minOf(maxHeight, 720.dp))
             } else {
                 Modifier.widthIn(max = 920.dp).fillMaxWidth().height(minOf(maxHeight * if (narrow) .98f else .88f, 660.dp))
             }

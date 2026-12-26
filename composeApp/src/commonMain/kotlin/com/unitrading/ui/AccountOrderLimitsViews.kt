@@ -159,7 +159,7 @@ internal fun FlattenConfirmation(review: FlattenReview, onCancel: () -> Unit, on
     val type = MaterialTheme.typography
     val colors = TradingColors
     val fill = actionFill(MaterialTheme.colorScheme.error)
-    TabletPanelDialog(onCancel, DialogProperties(usePlatformDefaultWidth = false)) {
+    TabletPanelDialog(onCancel, DialogProperties(usePlatformDefaultWidth = false), width = 624.dp, height = 776.dp) {
         Surface(Modifier.padding(12.dp).widthIn(max = 600.dp).fillMaxWidth().heightIn(max = 752.dp)
             .testTag("flatten-review"), shape = RoundedCornerShape(16.dp), color = colors.Surface,
             border = BorderStroke(1.dp, colors.Border), shadowElevation = 8.dp) {
@@ -270,7 +270,8 @@ internal fun FlattenResults(outcomes: List<FlattenOutcome>, skipped: List<Pair<F
     onClose: () -> Unit) {
     val count = outcomes.count { it.confirmed }
     ActionDialog("平仓结果", if (count == outcomes.size) AppIcons.CheckCircle else AppIcons.ErrorOutline,
-        "关闭", onClose, onClose, cancel = null, width = 520.dp) {
+        "关闭", onClose, onClose, cancel = null, width = 520.dp,
+        modifier = if (LocalTabletWorkspace.current) Modifier.testTag("tablet-flatten-results") else Modifier) {
         if (outcomes.any { it.checkProtection })
             Text(PROTECTION_WARNING, Modifier.testTag("flatten-protection-warning"),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)

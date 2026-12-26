@@ -72,8 +72,16 @@ internal data class TabletChartMenuPosition(
 internal fun TabletChartMenu(
     modifier: Modifier, dismiss: () -> Unit, scroll: ScrollState, content: @Composable ColumnScope.() -> Unit,
 ) {
+    TabletMenuSurface(modifier, dismiss, scroll, compact = false, content = content)
+}
+
+@Composable
+internal fun TabletMenuSurface(
+    modifier: Modifier, dismiss: () -> Unit, scroll: ScrollState, compact: Boolean,
+    layoutPicker: Boolean = false, content: @Composable ColumnScope.() -> Unit,
+) {
     val window = LocalWindowInfo.current.containerSize
-    val density = LocalDensity.current
+    val density = tabletPanelHost()
     val direction = LocalLayoutDirection.current
     val safe = WindowInsets.systemBars.union(WindowInsets.displayCutout).union(WindowInsets.ime)
     val gap = with(density) { 8.dp.roundToPx() }
@@ -83,14 +91,22 @@ internal fun TabletChartMenu(
     )
     val width = with(density) { (window.width - position.left - position.right).coerceAtLeast(1).toDp() }
     val height = with(density) { (window.height - position.top - position.bottom).coerceAtLeast(1).toDp() }
-    val menuWidth = minOf(width, (width * .46f).coerceIn(252.dp, 300.dp))
-    val menuHeight = minOf(height, (height * .80f).coerceIn(200.dp, 560.dp))
+    val scale = if (compact) TabletPanelScale else 1f
+    // The anchor and window insets are device pixels. Constrain the actual popup
+    // at host density, then remeasure controls inside its own composition.
+    val menuWidth = minOf(width, if (layoutPicker) 472.dp * scale else (width * .46f).coerceIn(252.dp, 300.dp) * scale)
+    val menuHeight = minOf(height * .84f, (if (layoutPicker) 640.dp else 560.dp) * scale)
     Popup(popupPositionProvider = position, onDismissRequest = dismiss,
         properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)) {
-        Surface(Modifier.widthIn(max = menuWidth).heightIn(max = menuHeight).then(modifier).width(menuWidth),
-            shape = RoundedCornerShape(12.dp), color = TradingColors.Surface,
-            border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp) {
-            Column(Modifier.verticalScroll(scroll).padding(vertical = 6.dp), content = content)
+        CompositionLocalProvider(LocalDensity provides density) {
+            Box(Modifier.width(menuWidth).heightIn(max = menuHeight)) {
+                TabletPanelDensity(compact, density) {
+                    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = TradingColors.Surface,
+                        border = BorderStroke(1.dp, TradingColors.Border), tonalElevation = 0.dp, shadowElevation = 8.dp) {
+                        Column(Modifier.verticalScroll(scroll).padding(vertical = 6.dp), content = content)
+                    }
+                }
+            }
         }
     }
 }
@@ -101,9 +117,7 @@ internal fun ChartPopup(expanded: Boolean, tag: String, page: Int, dismiss: () -
     val scroll = rememberScrollState()
     LaunchedEffect(page) { scroll.scrollTo(0) }
     if (LocalTabletWorkspace.current && !LocalPhonePanel.current) {
-        TabletPanelDensity {
-            TabletChartMenu(Modifier.testTag(tag), dismiss, scroll, content)
-        }
+        TabletMenuSurface(Modifier.testTag(tag), dismiss, scroll, compact = true, content = content)
         return
     }
     val bounds = if (LocalPhonePanel.current) {
@@ -182,7 +196,7 @@ internal fun ChartListPanel(
     val colors = TradingColors
     val type = MaterialTheme.typography
     val tablet = LocalTabletWorkspace.current && !phone
-    PanelViewport(tablet, Modifier.fillMaxSize().imePadding().padding(if (tablet) 12.dp else 8.dp)) {
+    PanelViewport(tablet, Modifier.fillMaxSize().imePadding().padding(if (tablet) 12.dp else 8.dp), width) {
         val side = if (phone || maxWidth < 400.dp) 12.dp else 16.dp
         val maxPanelHeight = if (phone) minOf(598.dp, maxHeight) else minOf(if (tablet) 780.dp else 820.dp, maxHeight)
         val bounds = Modifier.widthIn(max = width).fillMaxWidth()

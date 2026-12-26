@@ -53,7 +53,7 @@ class TabletReplayUiTest {
             trace("open setup")
             openTabletReplaySetup(platform, width, height)
             val setup = onNodeWithTag("replay-setup").fetchSemanticsNode().boundsInRoot
-            assertTrue(setup.width in 495f..502f && setup.height <= 548f)
+            assertTrue(setup.width in 445f..450f && setup.height <= 492f)
             onNodeWithTag("replay-risk-row").assertExists()
             trace("capture setup")
             val out = File("../artifacts/tablet-replay").also { it.mkdirs() }
