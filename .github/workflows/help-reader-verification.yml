@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: 9db07ff860f492fb46e77041c5109147e12f4d9a
+          ref: c909516f76b867f459a20bcbae74bd83a0669015
           persist-credentials: false
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with:
@@ -35,6 +35,10 @@ jobs:
         run: >-
           xvfb-run -a ./gradlew :composeApp:desktopTest --no-daemon
           --tests com.unitrading.ui.WorkspaceHelpTest
+          --tests com.unitrading.ui.TradingShortcutsUiTest
+          --tests com.unitrading.ui.DesktopTradeTerminalTest
+          --tests com.unitrading.ui.TabletPanelTest
+          --tests com.unitrading.ui.PhoneAlertsUiTest
           --tests com.unitrading.ui.ReplayFullscreenUiTest
           --tests com.unitrading.ui.RangeWorkspaceUiTest
           --tests com.unitrading.ui.SettingsPageTest
@@ -66,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: 9db07ff860f492fb46e77041c5109147e12f4d9a
+          ref: c909516f76b867f459a20bcbae74bd83a0669015
           persist-credentials: false
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with:
@@ -80,7 +84,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
       - name: Check version and build Windows portable
         run: |
-          if ((git rev-parse HEAD) -ne '9db07ff860f492fb46e77041c5109147e12f4d9a') { throw 'Source mismatch' }
+          if ((git rev-parse HEAD) -ne 'c909516f76b867f459a20bcbae74bd83a0669015') { throw 'Source mismatch' }
           python scripts/check-release-versions.py
           if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
           ./gradlew.bat :composeApp:createDistributable --no-daemon
