@@ -31,6 +31,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.testTag
@@ -1481,9 +1482,20 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                 ((detachedFullscreen.keys + detachedFullscreenTicket.keys) - detachedWorkspaces).forEach { detachedFullscreen.remove(it); detachedFullscreenTicket.remove(it) }
             }
             val fullscreenFocus = remember { FocusRequester() }
+            val workspaceHasFocus = remember { mutableStateOf(false) }
+            var helpWasOpen by remember(workspaceHelp) { mutableStateOf(false) }
+            LaunchedEffect(workspaceHelp.visible) {
+                // The reader may have removed the last focused control. Preserve a focused order
+                // field if the user has already moved back to the docked workspace.
+                if (helpWasOpen && !workspaceHelp.visible && !workspaceHasFocus.value && workspaceHelp.mounted) {
+                    fullscreenFocus.requestFocus()
+                }
+                helpWasOpen = workspaceHelp.visible
+            }
             ChartFullscreenEffect(chartFullscreen && !replayActive)
             LaunchedEffect(chartFullscreen) { if (chartFullscreen) fullscreenFocus.requestFocus() }
-            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(windowChromeInsets).focusRequester(fullscreenFocus).onPreviewKeyEvent { event ->
+            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(windowChromeInsets).focusRequester(fullscreenFocus)
+                .onFocusChanged { workspaceHasFocus.value = it.hasFocus }.onPreviewKeyEvent { event ->
                 if (!replayActive && !chartFullscreen && !showCommunity && !showSettings &&
                     !showIndicators && confirmation == null && workspaceHelp.key(event)) true
                 else if (!replayActive && chartFullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown &&

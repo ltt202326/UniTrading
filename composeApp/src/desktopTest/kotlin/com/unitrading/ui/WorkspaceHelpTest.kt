@@ -131,6 +131,7 @@ class WorkspaceHelpTest {
         onNodeWithTag("help-center").assertDoesNotExist()
         onNodeWithTag("trading-chart").performKeyInput { pressKey(Key.F1) }
         awaitTag("help-center")
+        onNodeWithTag("help-search").assertIsFocused()
         onNodeWithTag("rail-help").performClick()
         onNodeWithTag("help-center").assertDoesNotExist()
         assertEquals(prefs, runtime.desktopLayout.preferences.value)

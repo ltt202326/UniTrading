@@ -16,7 +16,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -54,9 +53,13 @@ internal fun BoxScope.HelpSurface(
 internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Modifier = Modifier) {
     val c = TradingColors
     val scope = rememberCoroutineScope()
-    val focus = LocalFocusManager.current
+    val readerFocus = remember { FocusRequester() }
     val focusSearch = remember { FocusRequester() }
     LaunchedEffect(state) { state.ensureBook() }
+    // Keep keyboard events in the reader while it covers the chart.
+    LaunchedEffect(state, state.expanded, state.current) {
+        if (!state.focusSearch) readerFocus.requestFocus()
+    }
     LaunchedEffect(state.focusSearch) {
         if (state.focusSearch) {
             focusSearch.requestFocus()
@@ -73,11 +76,11 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
     val homeScroll = rememberLazyListState()
     val pageScroll = remember(topic?.id) { LazyListState() }
     fun select(id: String) {
-        focus.clearFocus()
+        readerFocus.requestFocus()
         state.read(id)
     }
     val tapSize = if (tablet) 44.dp else 36.dp
-    Column(modifier.background(c.Surface).testTag("help-center")) {
+    Column(modifier.background(c.Surface).testTag("help-center").focusRequester(readerFocus).focusable()) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(WorkspaceIcons.help, null, Modifier.size(21.dp), tint = c.Accent)

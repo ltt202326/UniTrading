@@ -12,6 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
+          ref: 6480942b065ef73e3c8c3f8d8d591a386af35ab4
           persist-credentials: false
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with:
@@ -23,17 +24,17 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Render Chinese UI labels in screenshots
+        continue-on-error: true
+        run: |
+          if [ -z "$(fc-list :lang=zh)" ]; then
+            sudo apt-get -q update
+            sudo apt-get -q install -y fonts-noto-cjk
+          fi
       - name: Help and workspace UI regression
         run: >-
           xvfb-run -a ./gradlew :composeApp:desktopTest --no-daemon
-          --tests com.unitrading.ui.WorkspaceHelpTest.allChaptersAndSearchDestinations
-          --tests com.unitrading.ui.WorkspaceHelpTest.resumeIsStableAndDoesNotStoreQueries
-          --tests com.unitrading.ui.WorkspaceHelpTest.badResourceOrReadOnlyDiskDoesNotBlockRecovery
-          --tests com.unitrading.ui.WorkspaceHelpTest.geometryPreservesChartAndOrder
-          --tests com.unitrading.ui.WorkspaceHelpTest.desktopReadsAndRestoresTheTradingWorkspace
-          --tests com.unitrading.ui.WorkspaceHelpTest.portraitOpensLinkedPicturesAndKeepsItsPlace
-          --tests com.unitrading.ui.WorkspaceHelpTest.warningLinksHaveDifferentTargets
-          --tests com.unitrading.ui.WorkspaceHelpTest.orderDraftAndSettingsSurviveContextHelp
+          --tests com.unitrading.ui.WorkspaceHelpTest
           --tests com.unitrading.ui.ReplayFullscreenUiTest
           --tests com.unitrading.ui.RangeWorkspaceUiTest
           --tests com.unitrading.ui.SettingsPageTest
@@ -55,5 +56,53 @@ jobs:
           name: help-check
           path: |
             artifacts/help/*.png
-            composeApp/build/test-results/desktopTest/TEST-*WorkspaceHelpTest*.xml
+            composeApp/build/test-results/desktopTest/TEST-*.xml
           if-no-files-found: warn
+
+  windows:
+    if: github.repository == 'ltt202326/UniTrading'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 6480942b065ef73e3c8c3f8d8d591a386af35ab4
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Check version and build Windows portable
+        run: |
+          if ((git rev-parse HEAD) -ne '6480942b065ef73e3c8c3f8d8d591a386af35ab4') { throw 'Source mismatch' }
+          python scripts/check-release-versions.py
+          if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
+          ./gradlew.bat :composeApp:createDistributable --no-daemon
+      - name: Verify and package Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = 'composeApp/build/compose/binaries/main/app/UniTrading'
+          if ((Get-Item "$app/UniTrading.exe").VersionInfo.ProductVersion -ne '2.0.0') { throw 'Unexpected launcher version' }
+          foreach ($path in @('runtime/bin/server/jvm.dll', 'app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin.exe')) {
+            if (!(Test-Path -LiteralPath (Join-Path $app $path) -PathType Leaf)) { throw "Missing $path" }
+          }
+          $source = git rev-parse --short=7 HEAD
+          $zip = "dist/UniTrading-PR55-$source-Help-Windows-x64-Portable.zip"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path $app -DestinationPath $zip
+          python -m zipfile -t $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid ZIP' }
+          Get-FileHash $zip -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: PR55-Help-Windows-x64
+          path: dist/*-Windows-x64-Portable.zip
+          compression-level: 0
+          if-no-files-found: error
