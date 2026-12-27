@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: c909516f76b867f459a20bcbae74bd83a0669015
+          ref: 6122b6f9cf401de212711055394ea4b11a2ed5b7
           persist-credentials: false
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with:
@@ -35,6 +35,7 @@ jobs:
         run: >-
           xvfb-run -a ./gradlew :composeApp:desktopTest --no-daemon
           --tests com.unitrading.ui.WorkspaceHelpTest
+          --tests com.unitrading.ui.InterfaceGuideUiTest
           --tests com.unitrading.ui.TradingShortcutsUiTest
           --tests com.unitrading.ui.DesktopTradeTerminalTest
           --tests com.unitrading.ui.TabletPanelTest
@@ -70,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: c909516f76b867f459a20bcbae74bd83a0669015
+          ref: 6122b6f9cf401de212711055394ea4b11a2ed5b7
           persist-credentials: false
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
         with:
@@ -84,7 +85,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
       - name: Check version and build Windows portable
         run: |
-          if ((git rev-parse HEAD) -ne 'c909516f76b867f459a20bcbae74bd83a0669015') { throw 'Source mismatch' }
+          if ((git rev-parse HEAD) -ne '6122b6f9cf401de212711055394ea4b11a2ed5b7') { throw 'Source mismatch' }
           python scripts/check-release-versions.py
           if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
           ./gradlew.bat :composeApp:createDistributable --no-daemon
@@ -97,6 +98,11 @@ jobs:
           foreach ($path in @('runtime/bin/server/jvm.dll', 'app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin.exe')) {
             if (!(Test-Path -LiteralPath (Join-Path $app $path) -PathType Leaf)) { throw "Missing $path" }
           }
+          $snapshot = Join-Path $env:RUNNER_TEMP 'UniTrading-1.8.6-windows-x64.zip'
+          curl.exe --fail --location --retry 3 --output $snapshot 'https://github.com/Mind2Money/UniTrading/releases/download/v1.8.6/UniTrading-1.8.6-windows-x64.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot obtain replay snapshot' }
+          python scripts/include-replay-data.py $snapshot "$app/replay-data"
+          if ($LASTEXITCODE -ne 0) { throw 'Replay validation failed' }
           $source = git rev-parse --short=7 HEAD
           $zip = "dist/UniTrading-PR55-$source-Help-Windows-x64-Portable.zip"
           New-Item -ItemType Directory -Force dist | Out-Null
