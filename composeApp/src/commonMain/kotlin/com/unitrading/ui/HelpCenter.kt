@@ -57,7 +57,8 @@ internal fun HelpCenter(state: WorkspaceHelpState, tablet: Boolean, modifier: Mo
     val focusSearch = remember { FocusRequester() }
     LaunchedEffect(state) { state.ensureBook() }
     // Keep keyboard events in the reader while it covers the chart.
-    LaunchedEffect(state, state.expanded, state.current) {
+    // Typing the first character clears the active topic. Keep focus in the text field.
+    LaunchedEffect(state, state.expanded) {
         if (!state.focusSearch) readerFocus.requestFocus()
     }
     LaunchedEffect(state.focusSearch) {

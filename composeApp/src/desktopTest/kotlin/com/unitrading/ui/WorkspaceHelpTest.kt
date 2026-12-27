@@ -132,6 +132,9 @@ class WorkspaceHelpTest {
         onNodeWithTag("trading-chart").performKeyInput { pressKey(Key.F1) }
         awaitTag("help-center")
         onNodeWithTag("help-search").assertIsFocused()
+        onNodeWithTag("help-search").performTextInput("换")
+        onNodeWithTag("help-search").assertIsFocused().performTextInput("月")
+        onNodeWithTag("help-result-03-06").assertIsDisplayed()
         onNodeWithTag("rail-help").performClick()
         onNodeWithTag("help-center").assertDoesNotExist()
         assertEquals(prefs, runtime.desktopLayout.preferences.value)

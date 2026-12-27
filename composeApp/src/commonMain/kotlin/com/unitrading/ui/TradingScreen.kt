@@ -1483,14 +1483,13 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             }
             val fullscreenFocus = remember { FocusRequester() }
             val workspaceHasFocus = remember { mutableStateOf(false) }
-            var helpWasOpen by remember(workspaceHelp) { mutableStateOf(false) }
-            LaunchedEffect(workspaceHelp.visible) {
-                // The reader may have removed the last focused control. Preserve a focused order
-                // field if the user has already moved back to the docked workspace.
-                if (helpWasOpen && !workspaceHelp.visible && !workspaceHasFocus.value && workspaceHelp.mounted) {
+            val desktopKeyboard = LocalChartPlatform.current == ChartPlatform.DESKTOP
+            LaunchedEffect(workspaceHelp.visible, desktopKeyboard) {
+                // Handle F1 on entry and after closing the last focused reader control.
+                // Never move focus away from an active order field.
+                if (desktopKeyboard && !workspaceHelp.visible && !workspaceHasFocus.value && workspaceHelp.mounted) {
                     fullscreenFocus.requestFocus()
                 }
-                helpWasOpen = workspaceHelp.visible
             }
             ChartFullscreenEffect(chartFullscreen && !replayActive)
             LaunchedEffect(chartFullscreen) { if (chartFullscreen) fullscreenFocus.requestFocus() }
