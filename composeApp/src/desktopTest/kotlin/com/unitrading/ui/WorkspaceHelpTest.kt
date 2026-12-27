@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -107,7 +108,7 @@ class WorkspaceHelpTest {
             }
         }
         val prefs = runtime.desktopLayout.preferences.value
-        fun awaitTag(id: String) = waitUntil(15000) { onAllNodesWithTag(id).fetchSemanticsNodes().isNotEmpty() }
+        fun awaitTag(id: String) = waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag(id).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("rail-help").assertIsDisplayed().performClick()
         awaitTag("help-chapter-02")
         onNodeWithTag("help-dock").assertIsDisplayed()
@@ -145,10 +146,10 @@ class WorkspaceHelpTest {
             }
         }
         onNodeWithTag("rail-help").assertIsDisplayed().performClick()
-        waitUntil(15000) { onAllNodesWithTag("help-chapter-02").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag("help-chapter-02").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("help-overlay").assertIsDisplayed()
         onNodeWithTag("help-chapter-02").performClick()
-        waitUntil(15000) { onAllNodes(hasTestTag("help-picture-0") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 15_000) { onAllNodes(hasTestTag("help-picture-0") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("help-picture-0").performScrollTo().performClick()
         onNodeWithTag("help-zoom-in").performClick()
         onNodeWithTag("help-photo-close").performClick()
@@ -157,6 +158,36 @@ class WorkspaceHelpTest {
         capture("portrait")
         onNodeWithTag("help-scrim").performMouseInput { click(androidx.compose.ui.geometry.Offset(12f, 25f)) }
         onNodeWithTag("help-center").assertDoesNotExist()
+        assertTrue(broker.placed.isEmpty())
+    }
+
+    @Test fun orderDraftAndSettingsSurviveContextHelp() = runDesktopComposeUiTest(width = 1440, height = 900) {
+        val broker = OfflineOrderBroker()
+        val runtime = TradingRuntime(MemorySnapshotStore(), listOf(broker), includeDemoBrokers = false).apply { paused.value = true }
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f), LocalChartPlatform provides ChartPlatform.DESKTOP) {
+                Box(Modifier.requiredSize(1440.dp, 900.dp)) { TradingScreen(runtime) }
+            }
+        }
+        fun awaitTag(id: String) = waitUntil(timeoutMillis = 15_000) { onAllNodesWithTag(id).fetchSemanticsNodes().isNotEmpty() }
+        fun quantity() = onNodeWithTag("order-quantity").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        awaitTag("order-quantity")
+        onNodeWithTag("quantity-increase").performClick()
+        val draft = quantity()
+        onNodeWithTag("help-order").assertIsDisplayed().performClick()
+        awaitTag("help-reader-08-03")
+        onNodeWithTag("help-close").performClick()
+        assertEquals(draft, quantity())
+        onNodeWithTag("help-watchlist").assertIsDisplayed().performClick()
+        awaitTag("help-reader-03-06")
+        onNodeWithTag("help-close").performClick()
+        onNodeWithTag("open-settings").performClick()
+        onNodeWithTag("help-settings").performClick()
+        awaitTag("help-reader-07-02")
+        onNodeWithTag("help-close").performClick()
+        onNodeWithTag("settings-page").assertIsDisplayed()
+        onNodeWithTag("close-settings").performClick()
+        assertEquals(draft, quantity())
         assertTrue(broker.placed.isEmpty())
     }
 

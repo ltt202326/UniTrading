@@ -67,7 +67,7 @@ internal class HelpTopic(val chapter: HelpChapter, val index: Int) {
         q == chapter.id || q == chapter.name.searchKey() -> 110
         q in head -> 100
         q in tags -> 90
-        q in summary -> 70
+        index == 0 && q in summary -> 70
         q in content -> 50
         else -> 0
     }

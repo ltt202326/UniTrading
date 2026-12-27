@@ -437,7 +437,7 @@ internal fun RailToggle(icon: ImageVector, name: String, tag: String, open: Bool
         val reader = LocalWorkspaceHelp.current
         NavigationRailItem(open, {
             val covered = reader?.visible == true && tag != "rail-help"
-            if (covered) reader?.close()
+            if (covered) reader.close()
             // Tapping the covered sidebar restores that panel rather than closing it as well.
             if (!(covered && open && tag in setOf("rail-market", "rail-analytics", "open-alerts"))) onToggle()
         }, { Icon(icon, contentDescription = null) },

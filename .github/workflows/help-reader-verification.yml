@@ -33,6 +33,7 @@ jobs:
           --tests com.unitrading.ui.WorkspaceHelpTest.desktopReadsAndRestoresTheTradingWorkspace
           --tests com.unitrading.ui.WorkspaceHelpTest.portraitOpensLinkedPicturesAndKeepsItsPlace
           --tests com.unitrading.ui.WorkspaceHelpTest.warningLinksHaveDifferentTargets
+          --tests com.unitrading.ui.WorkspaceHelpTest.orderDraftAndSettingsSurviveContextHelp
           --tests com.unitrading.ui.ReplayFullscreenUiTest
           --tests com.unitrading.ui.RangeWorkspaceUiTest
           --tests com.unitrading.ui.SettingsPageTest
