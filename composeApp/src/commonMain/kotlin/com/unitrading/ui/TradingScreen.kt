@@ -1457,7 +1457,8 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             pendingEdit = PendingEntryEdit(current, spec.formatPrice(price))
         }
 
-        CompositionLocalProvider(LocalTicketEditor provides ticket) {
+        val workspaceHelp = remember(runtime) { WorkspaceHelpState(runtime.helpProgress) }
+        CompositionLocalProvider(LocalTicketEditor provides ticket, LocalManualProgress provides runtime.helpProgress) {
         Surface(Modifier.fillMaxSize(), color = colors.Shell) {
             val density = LocalDensity.current
             val imeBottom = WindowInsets.ime.getBottom(density)
@@ -1483,7 +1484,9 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
             ChartFullscreenEffect(chartFullscreen && !replayActive)
             LaunchedEffect(chartFullscreen) { if (chartFullscreen) fullscreenFocus.requestFocus() }
             BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(windowChromeInsets).focusRequester(fullscreenFocus).onPreviewKeyEvent { event ->
-                if (!replayActive && chartFullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown &&
+                if (!replayActive && !chartFullscreen && !showCommunity && !showSettings &&
+                    !showIndicators && confirmation == null && workspaceHelp.key(event)) true
+                else if (!replayActive && chartFullscreen && event.key == Key.Escape && event.type == KeyEventType.KeyDown &&
                     !runtime.drawingsForChart(activeChart).capturesEscape) {
                     chartFullscreen = false; fullscreenTicket = false; true
                 } else false
@@ -3538,6 +3541,7 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             }
                         } else DesktopWorkspace(runtime.desktopLayout, wide || contextOrderSidebar, Modifier.weight(1f).fillMaxWidth(),
                             socialVisible = showCommunity && !nativeDesktop, showSocial = ::showSocialTab, socialView = socialWindow,
+                            help = workspaceHelp.takeIf { desktopStyle },
                             contextOrderRequest = contextOrderRequest,
                             floatingOrder = fullscreenTicket,
                             toggleFloatingOrder = if (floatingMode) ({
@@ -3579,7 +3583,10 @@ fun TradingScreen(runtime: TradingRuntime, login: TradovateLogin? = null, soundP
                             analytics = if (desktopStyle) { { m, close ->
                                 Column(m.background(colors.Shell)) {
                                     PanelHeader("交易分析", Modifier.background(colors.Surface), subtitle = aliases.account(plugin.descriptor.id, mainSession.account),
-                                        actions = { ActionIcon(AppIcons.Close, "关闭分析", "close-desktop-analytics", onClick = close) })
+                                        actions = {
+                                            HelpShortcut("10-08", "help-analysis", 36.dp, "查找平仓记录")
+                                            ActionIcon(AppIcons.Close, "关闭分析", "close-desktop-analytics", onClick = close)
+                                        })
                                     DividerLine()
                                     key(plugin, mainAccountId) {
                                         AccountAnalyticsPage(mainSession.account, mainAnalyticsTrades, Modifier.weight(1f).fillMaxWidth(),

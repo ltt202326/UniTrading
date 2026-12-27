@@ -1,0 +1,58 @@
+name: Offline help verification
+on:
+  push:
+    branches: ['test/help-center-pr55-20261227']
+permissions:
+  contents: read
+jobs:
+  help:
+    if: github.repository == 'ltt202326/UniTrading'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Help and workspace UI regression
+        run: >-
+          xvfb-run -a ./gradlew :composeApp:desktopTest --no-daemon
+          --tests com.unitrading.ui.WorkspaceHelpTest.allChaptersAndSearchDestinations
+          --tests com.unitrading.ui.WorkspaceHelpTest.resumeIsStableAndDoesNotStoreQueries
+          --tests com.unitrading.ui.WorkspaceHelpTest.badResourceOrReadOnlyDiskDoesNotBlockRecovery
+          --tests com.unitrading.ui.WorkspaceHelpTest.geometryPreservesChartAndOrder
+          --tests com.unitrading.ui.WorkspaceHelpTest.desktopReadsAndRestoresTheTradingWorkspace
+          --tests com.unitrading.ui.WorkspaceHelpTest.portraitOpensLinkedPicturesAndKeepsItsPlace
+          --tests com.unitrading.ui.WorkspaceHelpTest.warningLinksHaveDifferentTargets
+          --tests com.unitrading.ui.ReplayFullscreenUiTest
+          --tests com.unitrading.ui.RangeWorkspaceUiTest
+          --tests com.unitrading.ui.SettingsPageTest
+          --tests com.unitrading.ui.TabletWorkspaceTabsUiTest
+      - name: Print failures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          for f in Path('composeApp/build/test-results/desktopTest').glob('TEST-*.xml'):
+              for c in ET.parse(f).iter('testcase'):
+                  for err in c.findall('failure'):
+                      print(c.get('name'), (err.text or '')[:1400])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: help-check
+          path: |
+            artifacts/help/*.png
+            composeApp/build/test-results/desktopTest/TEST-*WorkspaceHelpTest*.xml
+          if-no-files-found: warn
