@@ -20,7 +20,7 @@ cat > "$work/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-arch="$(uname -m)"
+arch="${UT_MAC_ARCH:-$(uname -m)}"
 case "$arch" in
   arm64|x86_64) ;;
   *) echo "Unsupported macOS login architecture: $arch" >&2; exit 1 ;;
