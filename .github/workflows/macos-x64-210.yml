@@ -8,8 +8,8 @@ permissions:
 
 jobs:
   package:
-    name: Build and test macOS x86_64
-    runs-on: macos-15-intel
+    name: Build and test macOS 26 x86_64
+    runs-on: macos-26-intel
     timeout-minutes: 52
     env:
       GRADLE_OPTS: -Dorg.gradle.daemon=false
