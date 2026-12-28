@@ -140,6 +140,22 @@ class DesktopDeltaTest {
     }
 
     /** CI runs this on the native platform, on disposable copies, without installing or opening a UI. */
+    @Test fun macUpdatesMatchOnlyTheRunningArchitecture() = temporary { root ->
+        for (arch in listOf("x86_64", "amd64", "x64", "AMD64"))
+            assertEquals("macos-x64", MacBundle.updatePlatform(arch))
+        for (arch in listOf("arm64", "aarch64"))
+            assertEquals("macos-arm64", MacBundle.updatePlatform(arch))
+        assertNull(MacBundle.updatePlatform("x86"))
+        assertNull(MacBundle.updatePlatform("unknown"))
+        val mac = DesktopUpdateTarget(UpdateLayout.macBundle(root.resolve("UniTrading.app").path)!!)
+        val pattern = mac.assetName("2.1.0")
+        val selected = MacBundle.updatePlatform()
+        for (platform in listOf("macos-arm64", "macos-x64", "windows-x64"))
+            assertEquals(platform == selected, pattern.matches("UniTrading-2.1.0-$platform.zip"))
+        assertFalse(pattern.matches("UniTrading-2.1.0-$selected.zip.index.json"))
+        assertFalse(pattern.matches("UniTrading-2.1.1-$selected.zip"))
+    }
+
     @Test fun verifyNativePackage() {
         val zip = System.getenv("UT_NATIVE_UPDATE_ZIP")?.let(::File) ?: return
         val idx = File(zip.path + ".index.json")

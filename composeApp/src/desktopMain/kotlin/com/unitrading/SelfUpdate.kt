@@ -278,7 +278,9 @@ class DesktopUpdateTarget(
 
     override val install = UpdateInstall.RESTART
     override fun assetName(version: String): Regex {
-        val platform = if (layout.mac) "macos-arm64" else "windows-x64"
+        val platform = if (layout.mac) {
+            MacBundle.updatePlatform() ?: return Regex("(?!)")
+        } else "windows-x64"
         return Regex("^UniTrading-${Regex.escape(version)}-$platform\\.zip$")
     }
     override fun clear() = SelfUpdate.remove(layout)

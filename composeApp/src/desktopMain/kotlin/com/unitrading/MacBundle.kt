@@ -18,9 +18,16 @@ internal object MacBundle {
         return UpdateLayout.macBundle(launcher)
     }
 
+    /** Match the bundled JVM, including an Intel build running under Rosetta. */
+    fun updatePlatform(arch: String = System.getProperty("os.arch")): String? = when (arch.lowercase()) {
+        "arm64", "aarch64" -> "macos-arm64"
+        "x86_64", "amd64", "x64" -> "macos-x64"
+        else -> null
+    }
+
     fun writable(layout: UpdateLayout): Boolean {
         val app = layout.target
-        return System.getProperty("os.arch") in setOf("arm64", "aarch64") &&
+        return updatePlatform() != null &&
             app.isDirectory && app.parentFile.canWrite() && app.canWrite() &&
             !Files.isSymbolicLink(app.toPath()) && !app.path.contains("/AppTranslocation/") &&
             layout.program.canExecute()
