@@ -7,36 +7,137 @@ permissions:
   contents: read
 
 jobs:
-  inspect:
-    name: Verify Skiko macOS binary architectures on Maven Central
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  package:
+    name: Build and test macOS x86_64
+    runs-on: macos-15-intel
+    timeout-minutes: 52
+    env:
+      GRADLE_OPTS: -Dorg.gradle.daemon=false
+      ZIP_NAME: UniTrading-2.1.0-macos-x64.zip
     steps:
-      - name: Compare native dependencies without running them
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          architecture: x64
+
+      # Gradle configures the Android targets even for a desktop task.
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+
+      - name: 安装 compile SDK
+        run: sdkmanager --install "platforms;android-37.0" "platforms;android-37.2"
+
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+
+      - name: Check Intel host and release version
         run: |
-          python3 - <<'PY'
-          from urllib.request import urlopen
-          from pathlib import Path
-          from io import BytesIO
-          import zipfile, re, hashlib, subprocess
-          base = "https://repo.maven.apache.org/maven2/org/jetbrains/skiko/"
-          artifact = "skiko-awt-runtime-macos-x64"
-          def get(tail):
-              return urlopen(base + tail, timeout=45).read()
-          versions = re.findall(r"<version>([0-9.]+)</version>", get(artifact + "/maven-metadata.xml").decode())
-          print("Recent stable builds:", versions[-18:])
-          before = [v for v in versions if tuple(map(int, v.split("."))) < (0,150,1)]
-          after = [v for v in versions if tuple(map(int, v.split("."))) > (0,150,1)]
-          for v in ['0.150.1'] + after[:3] + before[-3:][::-1]:
-              path = f"{artifact}/{v}/{artifact}-{v}.jar"
-              jar = get(path)
-              digest = hashlib.sha256(jar).hexdigest()
-              with zipfile.ZipFile(BytesIO(jar)) as z:
-                  print('Skiko',v, digest, flush=True)
-                  for f in z.namelist():
-                      if f.endswith(".dylib"):
-                          content = z.read(f)
-                          print(f, content[:16].hex(), flush=True)
-                          Path('probe.dylib').write_bytes(content)
-                          subprocess.run(["file", "probe.dylib"],check=True)
-          PY
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$RUNNER_ARCH" = X64
+          java -XshowSettings:properties -version 2>&1 | grep -E 'os.arch = (x86_64|amd64)'
+          GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v2.1.0 python3 scripts/check-release-versions.py
+          python3 -m unittest discover -s scripts -p 'test_desktop_update_index.py'
+          python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
+
+      - name: Test native login, credential storage and update selection
+        run: |
+          ./gradlew :composeApp:desktopTest \
+            --tests 'com.unitrading.DesktopCredentialStoreTest' \
+            --tests 'com.unitrading.KeychainSealTest' \
+            --tests 'com.unitrading.DesktopLoginHandoffTest' \
+            --tests 'com.unitrading.DesktopDeltaTest.macUpdatesMatchOnlyTheRunningArchitecture*'
+
+      - name: Package the desktop app
+        run: ./gradlew :composeApp:createDistributable
+
+      - name: Verify the Intel launcher, JVM, WebKit host and Skiko
+        run: |
+          set -euo pipefail
+          app=composeApp/build/compose/binaries/main/app/UniTrading.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = 2.1.0
+          host="$app/Contents/app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin"
+          test -x "$host"
+          "$host" --self-test | grep '^SELF_TEST PASS '
+          # Compose extracts the current platform's Skiko library next to the launcher config.
+          skiko="$app/Contents/app/libskiko-macos-x64.dylib"
+          test -s "$skiko"
+          test -s "$skiko.sha256"
+          grep -F 'skiko.library.path=$APPDIR' "$app/Contents/app/UniTrading.cfg"
+          jvm="$(find "$app/Contents/runtime" -name libjvm.dylib -type f -print)"
+          test -f "$jvm"
+          for f in "$app/Contents/MacOS/UniTrading" "$jvm" "$host" "$skiko"; do
+            file "$f"
+            lipo -archs "$f" | grep -w x86_64
+          done
+          cp -R build/replay-assets/replay-data "$app/Contents/app/resources/"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          mkdir -p dist
+          ditto -c -k --keepParent "$app" "dist/$ZIP_NAME"
+          unzip -tq "dist/$ZIP_NAME"
+          python3 scripts/release-replay-data.py verify "dist/$ZIP_NAME" UniTrading.app/Contents/app/resources/replay-data build/replay-assets/replay-data
+          python3 scripts/desktop-update-index.py "dist/$ZIP_NAME"
+
+      - name: Test the full package and incremental update against the final ZIP
+        run: |
+          export UT_NATIVE_UPDATE_ZIP="$PWD/dist/$ZIP_NAME"
+          ./gradlew :composeApp:desktopTest --tests 'com.unitrading.DesktopDeltaTest.verifyNativePackage*'
+
+      - name: Start the unpacked app in local demo mode on Intel
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ut-demo"
+          ditto -x -k "dist/$ZIP_NAME" "$RUNNER_TEMP/ut-demo"
+          app="$RUNNER_TEMP/ut-demo/UniTrading.app"
+          bin="$app/Contents/MacOS/UniTrading"
+          codesign --verify --deep --strict "$app"
+          test "$("$bin" --version)" = 2.1.0
+          "$app/Contents/app/resources/tradovate-login/1.1.1/UniTrading.TradovateLogin" --self-test | grep '^SELF_TEST PASS '
+          "$bin" --local-demo > "$RUNNER_TEMP/ut-demo.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          cat > "$RUNNER_TEMP/window.swift" <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          let pid = Int(CommandLine.arguments[1])!
+          for _ in 0..<45 {
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+              for w in windows where (w[kCGWindowOwnerPID as String] as? Int) == pid {
+                  if let bounds = w[kCGWindowBounds as String] as? [String:Double],
+                     (bounds["Width"] ?? 0) >= 320, (bounds["Height"] ?? 0) >= 200 {
+                      print("PASS Intel demo window", bounds)
+                      exit(0)
+                  }
+              }
+              Thread.sleep(forTimeInterval: 1)
+          }
+          exit(1)
+          SWIFT
+          swift "$RUNNER_TEMP/window.swift" "$pid" || { tail -n 40 "$RUNNER_TEMP/ut-demo.log"; exit 1; }
+          sleep 8
+          kill -0 "$pid"
+          if grep -E 'UnsatisfiedLinkError|Exception in thread|NoClassDefFoundError|SIGSEGV' "$RUNNER_TEMP/ut-demo.log"; then exit 1; fi
+          cd dist
+          shasum -a 256 "$ZIP_NAME" "$ZIP_NAME.index.json"
+          ls -l
+
+      - name: Upload Intel ZIP without re-wrapping
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/UniTrading-2.1.0-macos-x64.zip
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload matching update index
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/UniTrading-2.1.0-macos-x64.zip.index.json
+          archive: false
+          if-no-files-found: error
