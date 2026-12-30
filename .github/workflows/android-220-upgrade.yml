@@ -1,0 +1,56 @@
+name: Android 2.1.0 to 2.2.0 upgrade
+on:
+  push:
+    branches: ['test/ut-220-rc-2347101']
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: Mind2Money/UniTrading
+          ref: c6b078a7b55228192725df0454fc2197d8b89942
+          persist-credentials: false
+          path: prior
+      - name: Compile tag source and candidate with an identical temporary QA signer
+        run: |
+          set -euo pipefail
+          test "$(git -C prior rev-parse HEAD)" = c6b078a7b55228192725df0454fc2197d8b89942
+          python3 scripts/release-replay-data.py stage "$RUNNER_TEMP/replay-assets/replay-data"
+          bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/emu.jks" -alias emulator -keyalg RSA -keysize 2048 -validity 2 -dname CN=Test -storepass android -keypass android
+          for dir in prior .; do
+            if [ "$dir" = prior ]; then code=35; version=2.1.0; else code=36; version=2.2.0; fi
+            (cd "$dir"; ./gradlew :androidApp:assembleStandardRelease -PreplayAssetsDir="$RUNNER_TEMP/replay-assets" --no-daemon)
+            "$bt/apksigner" sign --ks "$RUNNER_TEMP/emu.jks" --ks-pass pass:android --out "$version.apk" "$dir"/androidApp/build/outputs/apk/standard/release/*-unsigned.apk
+            "$bt/apksigner" verify "$version.apk"
+            "$bt/aapt2" dump badging "$version.apk" > "$RUNNER_TEMP/badging"
+            grep -F "package: name='com.unitrading.demo' versionCode='$code' versionName='$version'" "$RUNNER_TEMP/badging"
+          done
+          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+      - name: Launch the previous app, update it with its data intact and exercise the new release
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          script: python3 scripts/release220-upgrade.py 2.1.0.apk

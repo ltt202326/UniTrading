@@ -1,0 +1,79 @@
+name: 2.2.0 Android compatibility
+on:
+  push:
+    branches: ['test/ut-220-rc-2347101']
+permissions:
+  contents: read
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager --install 'platforms;android-37.0' 'platforms;android-37.2'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+      - name: Build isolated tests and sign a copy of the unmodified standard release with an ephemeral test key
+        run: |
+          set -euo pipefail
+          python3 scripts/check-release-versions.py
+          python3 scripts/release-replay-data.py stage build/replay-assets/replay-data
+          mkdir mobile
+          ./gradlew :androidApp:assembleStandardRelease -PreplayAssetsDir="$GITHUB_WORKSPACE/build/replay-assets" --no-daemon
+          bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/emu.jks" -alias emulator -keyalg RSA -keysize 2048 -validity 2 -dname CN=Test -storepass android -keypass android
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/emu.jks" --ks-pass pass:android --out mobile/candidate.apk androidApp/build/outputs/apk/standard/release/*-unsigned.apk
+          "$bt/apksigner" verify mobile/candidate.apk
+          "$bt/aapt2" dump badging mobile/candidate.apk > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.unitrading.demo' versionCode='36' versionName='2.2.0'" "$RUNNER_TEMP/badging"
+          ./gradlew :androidApp:assembleStandardRelease :androidApp:assembleStandardReleaseAndroidTest -PcredentialStoreTest=true -PinstrumentationBuildType=release -PreplayAssetsDir="$GITHUB_WORKSPACE/build/replay-assets" --no-daemon
+          cp androidApp/build/outputs/apk/standard/release/androidApp-standard-release.apk mobile/standard.apk
+          cp androidApp/build/outputs/apk/androidTest/standard/release/*.apk mobile/instrumentation.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-device-tests
+          retention-days: 1
+          path: mobile/*.apk
+          if-no-files-found: error
+  validate:
+    needs: assemble
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: 26, mode: phone}
+          - {api: 36, mode: phone}
+          - {api: 35, mode: tablet}
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    env:
+      CASE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: offline-device-tests
+          path: mobile
+      - run: sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+      - name: Run fresh install and lifecycle tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          cores: 2
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          script: bash scripts/release220-emulator.sh
